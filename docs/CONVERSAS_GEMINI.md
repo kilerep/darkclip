@@ -1918,3 +1918,59 @@ reamostragem.
 
 Alvo medido nos vídeos de referência do dono: 33,9. Ainda falta, mas são 11 planos e 5
 aproximações num corte que antes não tinha evento visual nenhum.
+
+---
+
+## 2026-11-29 — Aprender o ESTILO visual, não só o ritmo
+
+O dono perguntou como ensinar o sistema a aprender a parte visual (legenda, texto na tela,
+gancho), e se havia skill ou repositório pronto.
+
+### A busca
+
+Não existe repositório que extraia estilo de edição. Os que existem
+([Subtitle-Timer](https://github.com/Mhmad627/Subtitle-Timer),
+[Video-Subtitles-Detector](https://github.com/Aalaa4444/Video-Subtitles-Detector),
+[pyDetectSub](https://github.com/IvRogoz/pyDetectSub),
+[VideoSubtitleRemover](https://github.com/SysAdminDoc/VideoSubtitleRemover)) só acham **onde** a
+legenda está, e todos pelo mesmo caminho: **densidade de borda por linha da imagem**. Foi esse
+caminho que usei, sem dependência nova.
+
+### `estilo.py`
+
+Mede, a 2 quadros por segundo, nos primeiros 90 s: a faixa da legenda (somando a borda horizontal
+por linha ao longo do tempo — texto com contorno gera muita transição clara/escura na mesma
+linha), a cor dominante dos pixels claros dessa faixa, de quanto em quanto tempo a faixa muda, e
+se há borda concentrada no terço de cima nos primeiros segundos (banner de gancho).
+
+### Dois erros meus, medidos e corrigidos
+
+1. **Eu preenchia todo vídeo para 9:16 com tarja preta.** Num vídeo horizontal as tarjas empurram
+   o conteúdo para o meio, e a legenda "aparecia" a 38% da altura só por causa disso. Agora mede
+   no formato do próprio vídeo.
+2. **A conta da troca de legenda estava invertida**, dando "troca a cada 29,8 s". Corrigida para
+   segundos entre trocas.
+
+### O resultado, e o filtro que ele obrigou
+
+| vídeo | formato | legenda |
+|---|---|---|
+| A saga da BMW (#shorts) | 360x640 | centro em **71%** da altura |
+| ACF FEZ NA REMAP (#fypviral) | 360x640 | centro em **72%** |
+| MATINHO… GTA V | 1280x720 | 48% |
+| Os MELHORES… HAYLIGHTS | 1280x720 | 63% |
+
+Os dois de 1280x720 são **gameplay bruto, não Short editado**: ali a "faixa de legenda" é o HUD do
+jogo. O `aprender.py` agora só usa os **verticais** para o estilo.
+
+### A validação que caiu no colo
+
+Os dois Shorts de referência põem a legenda no centro de **71,3%** da altura. O DarkClip usa
+`MarginV = 29%` a partir da base, que é exatamente **71% a partir do topo**. O ajuste que já
+estava no código bate com o gosto medido do canal — agora com prova, não por acaso.
+
+### Limitação declarada
+
+A amostragem é de 2 quadros por segundo, então **troca de legenda mais rápida que ~1 s não é
+medível** por aqui. Legenda palavra a palavra muda a cada ~0,3 s. O texto do `descrever()` diz
+isso em vez de inventar um número.

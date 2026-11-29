@@ -85,6 +85,24 @@ def _estudos() -> list[dict]:
     return out
 
 
+def _estilos() -> list[dict]:
+    """Estilo visual dos vídeos de referência que são VERTICAIS.
+
+    Vídeo 16:9 na pasta é fonte bruta, não Short editado: medir "onde fica a legenda" nele é medir
+    o HUD do jogo. Só entra no padrão de estilo o que já está no formato de saída.
+    """
+    from . import estilo
+    out = []
+    for v in sorted(ESTUDOS.glob("*/source.mp4")):
+        try:
+            e = estilo.medir(v)
+            if e.get("vertical"):
+                out.append(e)
+        except Exception:
+            pass
+    return out
+
+
 def resumir() -> dict:
     """Junta todos os estudos num padrão só, pela mediana de cada número."""
     dados = _estudos()
@@ -97,6 +115,15 @@ def resumir() -> dict:
         if vals:
             padrao[campo] = round(statistics.median(vals), 2)
             padrao[f"{campo}_faixa"] = [round(min(vals), 2), round(max(vals), 2)]
+    est = _estilos()
+    if est:
+        centros = [e["legenda_centro_pct"] for e in est if e.get("legenda_centro_pct")]
+        padrao["estilo"] = {
+            "videos_verticais": len(est),
+            "legenda_centro_pct": round(statistics.median(centros), 1) if centros else None,
+            "com_legenda": sum(bool(e.get("tem_legenda")) for e in est),
+            "com_gancho_no_topo": sum(bool(e.get("usa_gancho_no_topo")) for e in est),
+        }
     return padrao
 
 
@@ -115,6 +142,14 @@ def gravar(padrao: dict) -> Path | None:
             v = padrao[campo]
             fmt = lambda x: f"{x:.{casas}f}"
             linhas.append(f"- **{nome}**: {fmt(v)}  (de {fmt(a)} a {fmt(b)})")
+    e = padrao.get("estilo") or {}
+    if e:
+        linhas += ["", "## Estilo visual (só os vídeos verticais, que são Shorts prontos)", "",
+                   f"- vídeos verticais medidos: {e['videos_verticais']}",
+                   f"- **legenda no centro de {e['legenda_centro_pct']}% da altura**"
+                   if e.get("legenda_centro_pct") else "- legenda: não encontrada",
+                   f"- com legenda queimada: {e['com_legenda']} de {e['videos_verticais']}",
+                   f"- com banner de texto no topo: {e['com_gancho_no_topo']} de {e['videos_verticais']}"]
     linhas += ["", "## Vídeos estudados", ""] + [f"- {t}" for t in padrao["titulos"]]
     linhas += ["", "Para acrescentar vídeos: jogue os arquivos em `data/referencias/` (ou escreva",
                "os links em `data/referencias/links.txt`, um por linha) e rode",
@@ -141,10 +176,17 @@ def bloco_prompt() -> str:
             partes.append(f"{nome}: {d[campo]:.{casas}f}")
     if not partes:
         return ""
+    est = d.get("estilo") or {}
+    extra = ""
+    if est.get("legenda_centro_pct"):
+        extra = (f"\nESTILO medido nos Shorts verticais de referência ({est['videos_verticais']}): "
+                 f"legenda no centro de {est['legenda_centro_pct']}% da altura; "
+                 f"{est['com_legenda']} de {est['videos_verticais']} com legenda queimada; "
+                 f"{est['com_gancho_no_topo']} de {est['videos_verticais']} com texto no topo.")
     return ("\n\nRITMO MEDIDO NOS VÍDEOS DE REFERÊNCIA DO DONO "
             f"({d['videos']} vídeo(s) que ele escolheu como exemplo do que quer):\n"
-            + "; ".join(partes) +
-            ".\nUse isso como alvo de ritmo: um corte que caia muito longe desses números "
+            + "; ".join(partes) + "." + extra +
+            "\nUse isso como alvo de ritmo: um corte que caia muito longe desses números "
             "provavelmente não é o que esse canal quer. Não é regra rígida — é o gosto medido.")
 
 
