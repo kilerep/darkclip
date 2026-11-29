@@ -991,3 +991,930 @@ Nas grades de quadros, antes e depois:
 O recorte do jogo em tela cheia é **centralizado e fixo**. Num dos segundos o carro fica meio para
 fora do quadro. É exatamente o que o Gemini apontou: um editor humano move o recorte para onde a
 ação está. Isso não foi feito.
+
+---
+
+## 2026-11-28 — Frente 8: por que o GTA V saiu picado, e um corte com 1 segundo
+
+O dono rodou o DarkClip no vídeo "VAI CHORAR??????? - GTA V COM INSTINCT FAMILY" (job
+`20261127-212857-e3cec`, dois cortes, `min_s=45`, `max_s=90`, estilo `frases`) e não gostou:
+um vídeo ficou picado e o outro saiu com 1 segundo. Os dois foram medidos antes de qualquer
+conversa.
+
+### Medição 1 — o jump cut não estava cortando silêncio
+
+Corte escolhido de 70,2 s, renderizado em 45,0 s, com 10 cortes e 27,8 s removidos (40%).
+Comparando cada pedaço removido com a energia do áudio — mediana do corte: **−26,0 dB**:
+
+| pedaço | duração | média | vs. mediana | tinha fala? |
+|---|---|---|---|---|
+| 10,2–17,3 s | 7,0 s | −25,0 dB | **+1,0** | não |
+| 23,6–23,9 s | 0,3 s | 0,0 dB | **+26,0** | não |
+| 26,4–28,2 s | 1,9 s | −24,4 dB | **+1,6** | não |
+| 32,5–35,1 s | 2,6 s | −22,5 dB | **+3,5** | não |
+| 40,1–56,3 s | 16,2 s | −27,2 dB | −1,2 | não |
+| 68,3–69,9 s | 1,6 s | −20,0 dB | **+6,0** | não |
+
+**Nenhum era silêncio.** Um está estourado em 0,0 dB; outro é 6 dB mais alto que a mediana. O jump
+cut é montado a partir das palavras (`keep_intervals`, `max_gap=0.5`), e em gameplay o intervalo
+entre frases é o jogo fazendo barulho. A proteção que existia (`_loud`) usava **percentil 75 do
+vídeo inteiro + 3 dB** — num vídeo de 13 minutos esse limiar nunca é alcançado pela ação local:
+protegia só 4,5 s dos 70.
+
+### Medição 2 — o corte de 1 segundo
+
+59,9 s escolhidos, 1,1 s renderizados. O arquivo baixado do trecho tem **67 s de vídeo e 4 s de
+áudio**. É o mesmo bug do `--download-sections` já registrado: agora são **4 de 7** trechos
+baixados com áudio truncado, em jobs diferentes, incluindo jobs anteriores a qualquer mudança
+desta semana.
+
+### Busca por material de referência
+
+O dono pediu para procurar algum `.md` com conteúdo mais avançado sobre sistemas de corte.
+Procurei no projeto e em `C:\deploy` inteiro: **não existe nada melhor do que o que já está aqui.**
+O melhor material é `docs/Plataformas de clipes com IA.md` (36 KB), que já estava no repositório e
+estava sendo pouco usado. Dele saíram os números que foram levados ao Gemini:
+
+- openshorts: corta pausas a partir de 0,36 s, deixa 0,13/0,10 s de respiro, e alterna a escala
+  (1,00 / 1,12 / 1,05 / 1,16) a cada corte para o jump cut parecer troca de câmera.
+- clipsmith: usa o `silencedetect` do ffmpeg (−35 dB, pausas ≥ 0,6 s, margem 0,15 s) em vez dos
+  tempos da legenda, e nunca corta "like" — em português, "tipo" e "né".
+- SupoClip: transcrição em unidades numeradas, e o modelo devolve **só IDs**, nunca timestamps.
+- openshorts: ajusta os tempos do LLM à palavra mais próxima, no máximo 0,35 s antes e 0,45 s depois.
+
+### B) O que o Gemini recomendou
+
+**Regra de jump cut, em fórmula** (números declarados como chute dele). Com
+`db_gap = pico do intervalo − mediana do próprio corte`:
+
+- **cortar** quando `gap ≥ 0,8 s` e `db_gap < +2,5 dB`;
+- também cortar quando `gap ≥ 3,0 s` e `db_gap < +4,0 dB`;
+- **não cortar** quando `gap < 0,8 s`, quando `db_gap ≥ +4,5 dB` por pelo menos 0,6 s, ou quando o
+  intervalo vem até 1,5 s antes de um pico de +5 dB (é o setup do evento).
+
+**Silêncio vs. ação sem fala, só pelo áudio:** silêncio é nível perto ou abaixo da mediana **com
+pouca variação**; ação é pico acima da mediana **ou** alta variância entre janelas curtas. Ele
+acrescentou a separação por banda: fala concentra energia entre 300 Hz e 3,4 kHz, enquanto
+impacto e motor pesam abaixo de 250 Hz.
+
+**Densidade de corte:** 10 cortes em 45 s é alto. Ele recomenda **4 a 8 cortes por minuto**, até
+12 só em clipe muito dinâmico, e um **teto de 25% a 30%** do material removido — nunca eliminando
+um bloco contínuo de ação de 4–5 s só porque ninguém falou.
+
+**Alternar a escala a cada corte:** vale com moderação, não a cada micro-corte — em GTA isso faz o
+jogo "pulsar" e pode dar zoom em cima do HUD. Melhor: alinhar o corte a uma troca de cena natural
+do jogo, ou cortar logo depois de um pico sonoro, que mascara a emenda.
+
+**Download:** ele explica o truncamento pelo DASH (áudio e vídeo em faixas separadas e
+fragmentadas; se um segmento de áudio falha ou o remux corta no limite errado, as trilhas saem com
+durações diferentes) e recomenda baixar inteiro e recortar localmente com ffmpeg.
+
+**Para a IA decidir melhor onde cortar:** mandar uma janela expandida (−8 s antes e +8 s depois do
+candidato), um mapa de eventos e energia a cada 2–5 s, e pedir que ela escolha entre unidades
+numeradas em vez de inventar timestamps.
+
+### O que foi aplicado agora
+
+1. **`pipeline._loud()` passou a usar a mediana do próprio corte + 2,5 dB**, em vez do percentil 75
+   do vídeo inteiro + 3 dB. O 2,5 dB é exatamente o limiar da fórmula do Gemini.
+2. **Novo `render._jumpcut_moderado()`**: a pausa mínima vai afrouxando (0,5 → 0,8 → 1,2 → 2,0 s)
+   até o corte manter pelo menos 65% do material. É o teto de 35% (o Gemini sugeriu 25–30%; ficou
+   um pouco mais folgado para não desligar o jump cut em vídeo de fala corrida).
+
+**Medido no mesmo corte, antes e depois:**
+
+| | protegido por som | sobra do corte |
+|---|---|---|
+| antes (p75 do vídeo +3 dB) | 4,5 s | 42,4 s de 70,2 s (**60%**) |
+| depois (mediana do corte +2,5 dB) | 25,0 s | 53,6 s (**76%**) |
+
+O material jogado fora caiu de 40% para 24%, abaixo do teto — tanto que o teto nem precisou entrar
+em ação neste clipe.
+
+### O que ainda não foi feito
+
+- O número de cortes continua 10, agora em 53,6 s (≈11 por minuto). O teto limita **quanto** se
+  remove, não **quantas vezes** se corta. A faixa de 4–8 por minuto do Gemini não é respeitada.
+- O áudio truncado do download ainda não tem conserto.
+- A janela expandida e o mapa de eventos no prompt não foram feitos.
+
+### Busca no GitHub por projeto melhor (2026-11-28)
+
+O dono pediu para procurar no GitHub arquivos `.md` e projetos deste tipo, e ver se existe algo
+melhor. Foram lidas a lista `sasateguh/awesome-ai-video-for-creators`, o README do
+`artbyjazi/autoclip` e um artigo de terceiro sobre o NeonClipping.
+
+**A lista ranqueada existe e é o "arquivo md desse tipo" que faltava:**
+[awesome-ai-video-for-creators](https://github.com/sasateguh/awesome-ai-video-for-creators) —
+atualizada toda semana, com seções "Clipping and shorts" e "Editing automation". Ela não traz
+nenhum limiar técnico (só estrelas e licença), mas serve de índice: dos 20+ projetos de clipagem
+listados, `clips-studio`, `opensource-clipping`, `chopify` e `openshorts` já estavam em
+`docs/REPOSITORIOS.md`.
+
+#### Três coisas que valem a pena, e que o DarkClip não faz
+
+**1. O LLM devolve índice de palavra, não timestamp** (`autoclip`, e o SupoClip já citado).
+O README do autoclip justifica: modelo erra aritmética, mas copia bem um número que enxerga. Os
+tempos são buscados depois, nos tempos medidos por palavra. No DarkClip a IA devolve
+`start`/`end` em segundos e depois o `_snap` tenta consertar — é o caminho inverso, e mais frágil.
+
+**2. Energia de voz na faixa de 2 a 4 kHz** (`NeonClipping`, segundo o artigo). Ele pontua
+momentos por salto de volume contra uma **linha de base de 2 minutos**, por energia nessa faixa
+(grito) e por transição de baixo para alto. É exatamente a separação por banda que o Gemini
+sugeriu para distinguir fala de ação, e é barata: já temos o PCM na mão em `signals.audio_energy`.
+
+**3. "Crop paths never interpolate across a cut"** (`autoclip`). Os planos são detectados primeiro
+e enquadrados separadamente, para não existir movimento de câmera atravessando um corte. O
+DarkClip tem câmera virtual com zona morta, mas não garante isso.
+
+Outras anotações: o NeonClipping tem modo profundo com fluxo óptico Farneback e dá **15 s de
+contexto de cada lado** ao LLM (bate com a janela expandida que o Gemini sugeriu), e aprende dos
+votos do dono a partir de 8 avaliações — o DarkClip já tem `feedback.py` fazendo algo parecido.
+
+#### Veredito
+
+**Não achei um projeto que substitua o DarkClip.** Nenhum dos listados combina heatmap do YouTube,
+comentários com timestamp, chat de live, energia e visão de IA como ele já faz, e vários são mais
+simples. O que há são **três técnicas pontuais** acima que valem ser copiadas. Ressalva: a leitura
+da lista veio parcialmente resumida por modelo, e o NeonClipping foi lido por um artigo de
+terceiro, não pelo README — os números dele (2 min de linha de base, 2–4 kHz, 15 s) não estão
+confirmados na fonte primária.
+
+### Conserto do áudio truncado e o corte refeito (2026-11-28)
+
+**Bug reproduzido na mão**, no mesmo trecho que falhou (678,28–746,20 s):
+
+| download | vídeo | áudio |
+|---|---|---|
+| com `--force-keyframes-at-cuts` (como estava) | 67,87 s | **3,95 s** |
+| sem a flag | 67,97 s | **38,47 s** |
+
+Tirar a flag não resolve: o `--download-sections` trunca o áudio desse vídeo de qualquer jeito.
+
+**Conserto:** novo `pipeline._conserta_audio()`. Depois de baixar um trecho, compara a duração das
+duas trilhas; se o áudio tiver menos de 95% do vídeo, refaz o áudio a partir do `audio.m4a` do
+vídeo inteiro, que o modo inteligente já baixou. Sem esse arquivo, apenas avisa e segue.
+
+**O ponto delicado era a sincronia**, não a presença do áudio. O yt-dlp corta em quadro-chave, e o
+arquivo pode não começar no segundo pedido. Por isso o novo `pipeline._alinha_audio()` usa o
+pedacinho de áudio que sobrou como assinatura e o procura no áudio completo por correlação de
+envelope (4 kHz, janelas de 20 ms, busca de ±6 s); se o casamento for fraco, não mexe.
+
+Medido neste trecho: deslocamento de **0,1 s**, e o áudio do arquivo consertado passou de 3,95 s
+para 67,85 s, batendo com os 67,87 s de vídeo.
+
+Registro de um erro meu no caminho: comparei a transcrição do arquivo consertado com a do vídeo
+original e li uma deriva de ~1,75 s. Era artefato — as duas transcrições quebram as frases em
+pontos diferentes, então as fronteiras não são comparáveis. A correlação de envelope, que mede o
+áudio direto, mostrou 0,1 s.
+
+### O corte refeito
+
+| | antes | depois |
+|---|---|---|
+| duração | 45,0 s | **58,2 s** |
+| cortes | 10 | 9 |
+| removido | 27,8 s (40%) | **15,1 s (21%)** |
+
+Com mais material sobrando, o corte voltou a ter prévia (30,42–33,42 s) e 6 momentos de reação.
+
+### As três técnicas do GitHub, aplicadas (2026-11-28)
+
+**1. A IA devolve número de trecho, não segundo** (autoclip, SupoClip)
+
+`signals.annotate_transcript()` agora numera cada linha (`#0`, `#1`, …). O `CLIP_SCHEMA` ganhou
+`start_id`/`end_id`, e a regra no prompt diz em letra maiúscula para copiar os números em vez de
+calcular segundos. O novo `ai._por_id()` converte os ids nos tempos **medidos** daqueles trechos;
+se os ids não vierem ou não fizerem sentido (invertidos, fora da faixa), volta ao `_snap` sobre os
+segundos, como antes. `start`/`end` continuam no schema como rede de segurança.
+
+Conferido na transcrição real: `#10` a `#20` → (90,2 s, 177,17 s), batendo com os tempos medidos
+`segs[10].start = 90,35` e `segs[20].end = 176,92` (com o recuo de 0,15 s e a sobra de 0,25 s que
+o código já aplicava). Ids invertidos, fora da faixa ou ausentes devolvem `None` e caem no
+caminho antigo.
+
+**Ainda não rodou com IA de verdade:** o `rerender` reaproveita o trecho já escolhido, então o
+caminho novo foi testado em unidade, não ponta a ponta. A primeira rodada completa da CLI vai
+dizer se o Gemini respeita os ids.
+
+**2. Energia de voz entre 2 e 4 kHz** (NeonClipping)
+
+Novos `signals.band_energy()` (FFT a 16 kHz, janelas de 0,5 s, soma de potência na faixa) e
+`signals.shout_ranges()` (acima de 6 dB sobre a mediana da faixa **no próprio corte**). O
+`pipeline` une esses trechos aos de volume alto antes do jump cut, com o novo `_une()`.
+
+A ideia: motor, explosão e trilha pesam nos graves; grito e risada se destacam entre 2 e 4 kHz.
+Medido no corte real: 12 trechos de grito somando 13,5 s. A proteção por volume total dava 29,0 s;
+juntas, 30,5 s. O ganho é modesto porque boa parte já estava protegida, mas é um sinal diferente,
+que pega o grito que o volume total não distingue do barulho de fundo.
+
+**3. O enquadramento não atravessa um corte de cena** (autoclip)
+
+O `_camera()` já saltava no corte, mas o `_interp()` depois **espalhava esse salto** pelos quadros
+até a amostra seguinte — um travelling curto por cima de uma troca de plano. Agora o `_camera()`
+devolve também a marca de corte e o `_interp()` segura o valor quando o próximo ponto é um corte.
+
+Medido num caso montado (câmera em 0,30, corte em t=1,0 levando para 0,80): **4 quadros** no meio
+do caminho antes, **0** agora.
+
+### Resultado no clipe
+
+| | 45 s original | depois do jump cut | com as três técnicas |
+|---|---|---|---|
+| duração | 45,0 s | 58,2 s | **58,9 s** |
+| cortes | 10 | 9 | **8** |
+| removido | 27,8 s (40%) | 15,1 s (21%) | **14,3 s (20%)** |
+
+### Rodada completa da CLI com as três técnicas (2026-11-28)
+
+`python -m darkclip.cli clip "https://youtu.be/RbqDR8chFA4" -n 2 --min 45 --max 90 --style frases
+--no-visual` → job `20261128-095628-320c4`.
+
+**A IA respeitou os ids.** O Gemini devolveu `start_id`/`end_id` e os tempos saíram dos trechos:
+
+| corte | ids | tempo medido do primeiro id | do último id |
+|---|---|---|---|
+| clip_01 | #90 → #93 | 703,28 s | 725,94 s |
+| clip_02 | #72 → #78 | 575,47 s | 620,69 s |
+
+**O conserto do áudio disparou em produção.** No log: "Refazendo o áudio do trecho (o áudio do
+trecho veio com 5 s para 53 s de vídeo)". Esse é exatamente o corte que antes sairia com ~1 s;
+saiu com **35,1 s**.
+
+**Os cortes pararam de picotar:** 5 e 1 jump cuts, com 11,4 s e 1,0 s removidos, contra os 10
+cortes e 27,8 s da rodada que o dono reclamou.
+
+#### Um defeito que os ids deixaram à vista
+
+No clip_01 a IA escolheu #90–#93, que são **22,7 s**, com `--min 45`. O código então fazia
+`e = s + min_s`: esticava somando 45 segundos no relógio e terminava o corte **num segundo
+inventado, no meio de uma frase**. Trocado por estender até o **fim de um trecho de fala**,
+limitado por `max_s`.
+
+Ressalva medida: neste job a transcrição vai até 742,0 s e o alvo caía em 748,1 s, fora dela — aí
+não há trecho para onde estender e o comportamento volta a ser o antigo. A melhora só aparece
+quando o alvo cai dentro da transcrição.
+
+#### Dois bugs encontrados na própria rodada
+
+1. `--style frases` **não existia na CLI**: o estilo está no `render.STYLES` e no app, mas a lista
+   de opções do argparse tinha só quatro. Agora a lista vem do próprio `render.STYLES`.
+2. O emoji 🎮 que eu havia posto na ajuda do `--jogo` **derrubava o `--help`** num terminal
+   cp1252, com `UnicodeEncodeError`. O `safe_print` não cobre a saída do argparse. Emoji removido
+   do texto de ajuda.
+
+---
+
+## 2026-11-28 — Frente 9: legenda errada, zoom que cortava nomes, e o passe visual 360p/1fps
+
+### Defeito 1 — a legenda não era o que eles falavam
+
+**Causa medida:** o vídeo tinha legenda automática do YouTube (`source.pt-orig.vtt`). Ela traz
+tempo por palavra, então `_manual_subs()` dava falso e o Whisper **nunca era chamado** para o
+texto da tela. O texto da legenda automática desse vídeo é ruim; saiu na tela, literalmente:
+"quem tá na quinta feira disse que está havendo aqui próximo com mais 77".
+
+**Conserto:** `download.py` passou a marcar `sub_auto` (a legenda escolhida não está em
+`meta["subtitles"]`, ou seja, veio das automáticas), o `pipeline` guarda isso em
+`job.data["source"]`, e `_caption_words()` chama o Whisper também nesse caso. Os **tempos** da
+legenda automática continuam valendo para escolher o trecho; só o **texto da tela** passa a vir
+do Whisper.
+
+**Medido, no mesmo corte:**
+
+| antes | depois |
+|---|---|
+| "história sabia foi a" | "Tem que guardar essa corrida pra história, sabia?" |
+| "nissei vazou além" | "Foi a corrida que fez o Batera que tava." |
+| "disso é o pior" | "É, o pior que…" |
+
+### Defeito 2 — o zoom cortava os nomes dos jogadores
+
+Era culpa da correção que eu tinha feito antes: nos trechos sem rosto, o jogo tomava a tela
+recortando 606x1080 do centro de um quadro 1920x1080. Quando o jogo estava no **lobby**, o
+recorte pegou o meio da lista de jogadores e ampliou — nomes cortados no meio.
+
+**Conserto:** nesses trechos o quadro agora **cabe inteiro, com fundo desfocado** atrás, usando a
+mesma receita que o layout `track` já usava. Perde-se tamanho, mas nada fica cortado.
+
+### O passe visual a 360p e 1 fps
+
+Novo `darkclip/visao.py`. Lê o vídeo por cano (`fps=1,scale=640:360`, cinza, `rawvideo`), sem
+gravar quadro em disco, e mede por segundo: `movimento` (média de |quadro − anterior|), `bordas`
+(fração de pixels com gradiente forte), `acao_x` (centro de massa do movimento na largura) e
+`menu` (muita borda com pouco movimento).
+
+**Custo medido:** 15,5 s de CPU para 54 quadros de um trecho de 48 s em 1080p. O Gemini estimou
+"2 a 10 s" para 13 minutos — está uma ordem de grandeza abaixo, porque o decode processa o vídeo
+inteiro mesmo amostrando 1 fps.
+
+**Os limiares do Gemini não serviram.** Ele sugeriu `bordas > 0,12` e `movimento < 4,0`. Medindo o
+vídeo real:
+
+| | movimento | bordas |
+|---|---|---|
+| lobby | 0,2 a 1,3 | 0,058 a 0,087 |
+| ação | 19 a 110 | 0,005 a 0,037 |
+
+O limiar de movimento dele bateu; o de bordas nunca acontece (o p90 do vídeo inteiro é 0,069),
+porque o texto do menu, reduzido a 360p, não gera borda tão forte. Ficou **0,045**, tirado do
+próprio dado. `visao.calibrar()` imprime a distribuição para refazer isso noutro vídeo.
+
+**Ligado no render:** no layout gamer, os trechos de menu entram na mesma lista que já manda
+mostrar o quadro inteiro com fundo desfocado. Desligável com `DARKCLIP_VISAO=0`.
+
+**Conferido no clipe:** achou o lobby em 15–22 s e 25–27 s, que é exatamente onde ele está, e o
+clipe refeito mostra a lista de jogadores inteira, sem nome cortado.
+
+### O que ficou pronto mas não ligado
+
+`visao.resumo()` já devolve `movimento_medio`, `movimento_pico`, `pct_menu`, `bordas_media` e
+`acao_x` por trecho, e fica guardado em `plan.extra["visao"]`. **Ainda não entra no pedido da IA**
+nem guia o recorte pela ação (o `acao_x` é calculado e ignorado). São os dois próximos passos do
+desenho que o Gemini propôs.
+
+---
+
+## 28/11/2026 11:16 · gemini-3.8-flash
+
+**Pergunta:** Duas perguntas sobre o DarkClip, as duas com dado medido por mim. Separe (A) FATO do que você vê nos meus números e (B) OPINIÃO, e diga se cada número seu é medido, convenção ou chute.
+
+PERGUNTA 1 - O HEATMAP DO YOUTUBE ("a ondinha")
+
+O dono perguntou se dá para usar mais a ondinha que aparece na barra do YouTube quando passa o mouse. Conferi: o DarkClip JÁ usa. Hoje ele faz três coisas com o heatmap:
+- marcador 🔥 em cada linha da transcrição que vai no pedido da IA, quando o valor passa de 0,55;
+- entra na nota final junto com energia, comentários e visão (blend_score);
+- semeia as janelas que o Whisper transcreve em vídeo longo.
+
+O que ele NÃO fazia, e eu acabei de implementar: mandar para a IA a LISTA ranqueada dos picos. Os comentários já tinham essa lista; o heatmap não tinha. Agora o pedido inclui, por exemplo:
+  707-730s (reassistido 1.00)
+  0-8s (reassistido 0.77)
+  357-372s (reassistido 0.75)
+
+Dados reais deste vídeo (13 min de GTA V): o heatmap tem 100 pontos de 7,6 s cada, valor de 0,0 a 1,0. Agrupando os pontos acima de 0,6 que estão a menos de 20 s um do outro, sobram 3 picos. A IA, sem ver essa lista, escolheu um corte que contém o pico de 1,00 (acertou) e outro com heat 0,15 (fora de qualquer pico).
+
+Perguntas:
+1a) Além da lista ranqueada, o que mais dá para extrair dessa curva? Pense em derivada (onde o interesse SOBE de repente), largura do pico, e o valor do começo do vídeo, que é sempre alto porque todo mundo assiste o início e não significa nada.
+1b) O pico do heatmap marca o MOMENTO, mas um corte precisa de começo e fim. Como usar o pico para definir a fronteira? Quantos segundos antes do pico começar, e quanto depois terminar?
+1c) O primeiro ponto do heatmap quase sempre vale alto (aqui 0,77 nos primeiros 8 s) só porque é o começo. Como descontar esse viés com fórmula?
+1d) Que peso o heatmap merece contra os outros sinais? Hoje ele é um entre cinco.
+
+PERGUNTA 2 - AS PALAVRAS ERRADAS DA LEGENDA SÃO APELIDOS, E OS NOMES ESTÃO NA TELA
+
+Troquei o texto da legenda para vir do Whisper em vez da legenda automática do YouTube, e melhorou muito. Mas sobraram palavras erradas, e elas têm um padrão: são APELIDOS de jogador. Exemplos do que saiu na tela:
+  "colôno" (repetido 5 vezes, com acento circunflexo que o Whisper inventou)
+  "fazou", "engrimar", "Sete ounando", "o NC", "FMW"
+
+E aqui está o ponto: esse mesmo vídeo tem telas de LOBBY onde os nomes dos jogadores aparecem ESCRITOS. Eu já leio o vídeo em 360p a 1 fps e sei detectar essas telas (borda alta). Os nomes que eu li na tela incluem: ctorLudgero, eyashii, lefFF, odaatv, uninhoS07, olenBR, oolfz, arcioBandit, nDiesel85 (alguns cortados na borda do meu recorte).
+
+Perguntas:
+2a) Vale fazer OCR dessas telas de lobby para extrair os nomes e usar como vocabulário? Em 360p dá para ler nome de jogador, ou preciso extrair o quadro em resolução maior só nessas telas?
+2b) Se eu tiver a lista de nomes, uso como initial_prompt do Whisper, ou corrijo depois por distância de edição? Você já me alertou que o initial_prompt pode alucinar o termo onde ninguém falou. Com nome próprio esse risco é maior ou menor?
+2c) Qual ferramenta de OCR para isso em Python no Windows, sem instalar coisa pesada? Quero nome concreto.
+2d) Tem jeito mais simples que eu não estou vendo? Os nomes também aparecem no chat do vídeo, na descrição e nos comentários.
+
+Não repita conselho que já me deu: eu já tenho energia do áudio por 0,5 s, energia na faixa de 2-4 kHz, YuNet a 6 fps, corte de cena por histograma, o passe visual 360p/1fps com movimento, bordas e centro da ação, transcrição numerada com a IA devolvendo id, e arquivo de aprendizagem por jogo.
+
+
+**Gemini:**
+
+---
+
+### PERGUNTA 1 - O HEATMAP DO YOUTUBE ("a ondinha")
+
+#### 1a) O que mais extrair da curva (derivada, largura e subida)
+
+**(A) FATO (dos seus dados):**
+* O vídeo tem 100 amostras a cada 7,6 s.
+* Há um pico em 11:47–12:10 (707–730s, valor 1.00) e outro em 05:57–06:12 (357–372s, valor 0.75).
+* A IA selecionou um corte que coincidiu com o pico 1.00 e outro fora do heatmap (heat 0,15).
+
+**(B) OPINIÃO:**
+1. **Derivada de Subida ($\Delta Heat / \Delta t$):** O pico absoluto marca onde a pessoa *soltou* o cursor ou onde o clímax terminou. O início da ação está na **maior taxa de variação positiva** (onde a curva empina). Calcule a diferença finita: $\Delta H_i = H_i - H_{i-1}$. Se $\Delta H_i > 0,15$ [chute], ali começou o evento que fez a audiência rebobinar.
+2. **Largura à Meia-Altura (FWHM):** Picos muito estreitos (1 ponto isolado = 7,6 s) costumam ser apenas um susto rápido ou clique acidental de navegação. Picos largos (3 ou mais pontos $\ge 0,5 \times \text{Pico}$) indicam um diálogo longo ou confronto contínuo.
+3. **Ponto de Retorno (Replay Inflow):** No YouTube Desktop, quando alguém reassiste, ela clica antes do pico e deixa rodar até o pico. O ponto onde a curva começa a subir do vale anterior é a âncora real de início da piada.
+
+---
+
+#### 1b) Como usar o pico para definir a fronteira (segundos antes/depois)
+
+**(A) FATO (dos seus dados):**
+* Cada ponto do heatmap cobre uma janela de 7,6 s. Portanto, qualquer resolução direta do heatmap tem erro intrínseco de $\pm 3,8\text{ s}$ [medido pelo seu passo de amostragem].
+
+**(B) OPINIÃO:**
+O pico marca o clímax ou a reação (gargalhada, morte, batida). Para definir a janela bruta antes de alinhar com a transcrição/silêncio:
+* **Início bruto:** $15\text{ s}$ a $20\text{ s}$ antes do ponto máximo do pico [convenção para montagem de clipes de comédia/gameplay: precisa de contexto da preparação].
+* **Fim bruto:** $7\text{ s}$ a $10\text{ s}$ depois do valor do heatmap cruzar abaixo de $0,4 \times \text{Pico}$ [chute baseado no comportamento de retenção pós-punchline].
+* **Filtro fino:** Nunca corte pelo segundo do heatmap. Use o heatmap só para isolar o intervalo de interesse (ex: 11:30 a 12:20) e delegue o segundo exato de corte para a pontuação da legenda ou silêncio da voz (VAD).
+
+---
+
+#### 1c) Como descontar o viés do começo com fórmula
+
+**(A) FATO (dos seus dados):**
+* O intervalo de 00:00 a 00:08 (0–8s) marcou 0,77 de calor puramente por retenção inicial, sem correlação necessária com o melhor momento.
+
+**(B) OPINIÃO:**
+A curva média de retenção do YouTube segue um decaimento logístico/exponencial natural nos primeiros segundos (drop-off de clique). Você deve aplicar uma curva de penalidade multiplicativa ou subtrair uma curva de referência:
+
+**Fórmula prática (Multiplicativa Normalizada):**
+$$H_{\text{corrigido}}(t) = H(t) \cdot \min\left(1,0,\; \left(\frac{t}{t_{\text{grace}}}\right)^\alpha\right)$$
+
+* $t$: tempo em segundos do centro da amostra.
+* $t_{\text{grace}} = 45\text{ s}$ [convenção de taxa de drop-off de vídeos longos de YouTube].
+* $\alpha = 0,7$ [chute para suavizar a rampa].
+* *Resultado prático:* Em $t = 3,8\text{ s}$ (primeiro ponto), o multiplicador é $(3,8 / 45)^{0,7} \approx 0,17$. O calor de $0,77$ vira $0,13$, eliminando falsos positivos na introdução.
+
+---
+
+#### 1d) Peso do heatmap contra os outros sinais
+
+**(A) FATO (dos seus dados):**
+* A IA achou o momento $1,00$ sem olhar o ranking e também achou um trecho $0,15$ que julgou bom textualmente.
+* O heatmap já é 1 de 5 variáveis no seu `blend_score`.
+
+**(B) OPINIÃO:**
+O heatmap é o único dado gerado por milhares de humanos reais reagindo ao conteúdo final; todos os outros sinais (energia de áudio, 2-4 kHz, YuNet, bordas) são apenas *proxies* indiretos de interesse.
+* **Proposta de Peso Relativo:** Ele deve valer **40% do blend_score** [convenção de ensemble onde existe um sinal crowdsourced com ground truth].
+* **Caso de Exceção (Veto Negativo vs Positivo):** Se um trecho tem heatmap $\ge 0,80$, ele deve forçar a inclusão na lista da IA quase que obrigatoriamente. Mas um heatmap baixo (como o $0,15$ que a IA pescou) **não deve** ser vetado se a densidade de diálogo e o pico de 2-4 kHz forem altos — pode ser um momento excelente que o público original não reassistiu simplesmente porque a história seguiu em frente sem replay.
+
+---
+
+### PERGUNTA 2 - OS APELIDOS E A TELA DE LOBBY
+
+#### 2a) OCR no lobby em 360p ou resolução maior?
+
+**(A) FATO (dos seus dados):**
+* No seu OCR a 360p, as palavras saíram truncadas: `ctorLudgero` (faltou o V), `arcioBandit` (faltou o M), `uninhoS07` (faltou o J), `nDiesel85` (faltou o Vi/V).
+
+**(B) OPINIÃO:**
+* **360p não serve para fontes compactas de HUD de jogo.** A altura em pixels (x-height) de letras de nomes em listas de GTA V a 360p costuma ficar abaixo de $8\text{ px}$ [medido indiretamente pelo erro de truncamento de caractere inicial]. Redes OCR (Tesseract, Paddle) exigem ao menos $16\text{ px}$ a $20\text{ px}$ de altura na letra para não fundir glifos [convenção técnica de visão computacional].
+* **Solução sem pesar o pipeline:** Como você já detecta as telas de lobby a 1 fps/360p (pelas bordas altas), dispare uma extração pontual via `ffmpeg` puxando **apenas 1 quadro em 1080p** exatamente no segundo detectado (`ffmpeg -ss mm:ss -i input.mp4 -vframes 1 frame_lobby.png`). Custo computacional quase nulo e legibilidade perfeita.
+
+---
+
+#### 2b) `initial_prompt` no Whisper vs Pós-processamento
+
+**(A) FATO (dos seus dados):**
+* O Whisper gerou: "colôno", "fazou", "engrimar", "Sete ounando", "o NC", "FMW".
+* Os nomes originais eram variações de Ludgero, MarcioBandit, JuninhoS07, etc.
+
+**(B) OPINIÃO:**
+* **Risco com nomes próprios no `initial_prompt`:** É **muito alto**. O modelo Whisper tem prior fonético e forte tendência a alucinar tokens raros colocados no prompt se o áudio contiver grunhidos, risadas ou chiado de microfone de jogo.
+* **Abordagem Correta (Híbrida com Pós-processamento Estrito):**
+  1. No `initial_prompt`, injete apenas uma frase contextual neutra com termos curtos: *"Gameplay de GTA V com os jogadores Ludgero, Marcio, Juninho."* Isso não força a escrita literal das strings coladas como `uninhoS07`.
+  2. Faça um **dicionário de substituição fonética/edição no pós-processamento** (ex: `RapidFuzz` com Levenshtein $\ge 80\%$ de similaridade ou Double Metaphone). Exemplo: se o Whisper cuspiu "colôno", mas o lobby tem "Colono", a substituição é determinística no Python via regex/fuzzy search, sem chance do Whisper inventar fala onde não houve.
+
+---
+
+#### 2c) Ferramenta de OCR em Python no Windows (leve e sem tralhas)
+
+**(B) OPINIÃO:**
+* **Recomendação direta:** `rapidocr-onnxruntime` (`pip install rapidocr_onnxruntime`).
+  * **Por que ela:** Roda via ONNX em CPU no Windows sem precisar compilar DLLs, não precisa de binários externos instalados no sistema operacional (ao contrário do Tesseract, que exige instalar o executável `.exe` e gerenciar `PATH`), consome cerca de 15 MB de RAM e é otimizada para detecção de linhas de texto soltas com orientação livre.
+* **Alternativa se não quiser rede neural:** Se o lobby de GTA tiver fonte regular com fundo sólido, use `pytesseract` com binarização simples por threshold do OpenCV (`cv2.threshold`), mas você terá a dependência externa do binário do Tesseract instalado na máquina Windows.
+
+---
+
+#### 2d) Jeito mais simples (Chat, Descrição, Metadados)
+
+**(A) FATO (da sua observação):**
+* A descrição, o chat gravado e os comentários do vídeo contêm os nomes dos participantes.
+
+**(B) OPINIÃO:**
+* **Sim, ler a descrição via `yt-dlp` é 10x mais barato e confiável que OCR.**
+  Ao baixar o vídeo com `yt-dlp --dump-json` ou `.description`, você já recebe o texto bruto. Youtubers brasileiros de GTA V invariavelmente colocam no corpo da descrição:
+  `Participantes:`
+  `- Fulano: youtube.com/...`
+  `- Ciclano: @ciclano`
+* **Implementação imediata:**
+  1. Passe um regex simples na descrição do vídeo procurando por linhas após "Com:", "Participantes:", "Canal do" ou handles com `@`.
+  2. Colete essas palavras, junte com as palavras mais citadas nos comentários (geralmente fãs marcam o timestamp do streamer favorito: *"o @marcio mito aos 10:00"*) e alimente seu arquivo de aprendizagem local antes mesmo de abrir o arquivo de vídeo no OpenCV.
+* **Prioridade de fonte de vocabulário:** Descrição/Comentários (Zero processamento) > OCR do Lobby em 1080p sob demanda (Baixo processamento) > Leitura frame a frame (Inviável).
+
+---
+
+## 2026-11-28 — Frente 10: nomes cortados, apelidos na legenda e a "ondinha" do YouTube
+
+### O zoom nos nomes: metade resolvido
+
+A regra de menu que eu tinha feito exigia **movimento baixo**, então pegava o lobby parado mas não
+o momento em que o jogador passa a câmera pela lista dizendo "olha o meu time". Medido:
+
+| | movimento | bordas |
+|---|---|---|
+| lobby parado | 0,2 a 1,3 | 0,058 a 0,087 |
+| lobby com a câmera andando | 53 a 95 | 0,056 a 0,116 |
+| ação pura | 19 a 110 | 0,003 a 0,044 |
+
+Nova regra `visao.com_texto()`: borda ≥ 0,055 **independente do movimento**. Achou (10–23 s),
+(26–29 s) e (36–38 s), que é onde a lista aparece. Esses trechos agora mostram o quadro inteiro.
+
+**O que ainda não está resolvido, e por quê.** Sobrou um quadro com o nome "MarcioBandit" gigante
+e cortado. Medi: naquele segundo a borda é **0,0051**, das mais baixas do clipe. Não é tela de
+texto — é **um nome grande sobreposto ao jogo**, que por definição tem poucas bordas. A métrica de
+densidade de borda não pega isso.
+
+A causa é outra: ali está ativo o recurso "webcam em tela cheia", que recorta uma faixa 9:16 e
+amplia 1,78x. Ele disparou em 23,2–24,8 s porque o detector de rosto achou um rosto grande — mas
+naquele instante o movimento é de 63 a 110, que é troca de cena, não webcam calma. Provavelmente
+é detecção falsa. Tentei vetar pela regra de texto e **não funcionou**: os trechos não se
+sobrepõem (texto acaba em 23,0, o full começa em 23,2). Consertar direito pede outra verificação,
+que não foi feita: exigir que o rosto grande esteja perto de onde a webcam costuma ficar, ou pedir
+mais tempo de confirmação.
+
+### A legenda: o que sobrou são apelidos
+
+Depois de trocar o texto para o Whisper, a legenda virou português de verdade. As palavras que
+ainda saem erradas têm um padrão só: **apelido de jogador**. Saiu na tela "colôno" (cinco vezes,
+com acento inventado), "fazou", "engrimar", "Sete ounando", "o NC", "FMW".
+
+E os nomes **estão escritos na tela** nas telas de lobby que o passe visual já detecta.
+
+O Gemini recomendou, por ordem de custo: ler a descrição do vídeo (de graça), depois OCR do lobby
+num quadro 1080p pontual, e nunca varredura quadro a quadro. Sobre o OCR: 360p não serve, porque
+nome de HUD fica abaixo de 8 px de altura e o reconhecedor precisa de 16 a 20 px; a saída é puxar
+**um quadro em 1080p** no segundo já detectado. Ferramenta sugerida: `rapidocr-onnxruntime`, que
+roda por ONNX na CPU sem instalar binário externo. E alertou que pôr nome próprio no
+`initial_prompt` do Whisper tem risco **alto** de alucinação; melhor corrigir depois por distância
+de edição (RapidFuzz, similaridade ≥ 80%).
+
+**Conferi a saída mais barata e ela não serve neste vídeo:** a descrição tem 168 caracteres e só
+traz os links do próprio canal (`victorludgero`), nenhum participante. A ideia é boa, mas não se
+sustenta aqui.
+
+### A ondinha do YouTube: já usada, e agora melhor
+
+O dono perguntou se dá para usar a curva de "mais reassistidos". **Já era usada** em três lugares:
+marcador 🔥 por linha da transcrição, peso na nota final (`blend_score`) e semente das janelas que
+o Whisper transcreve.
+
+Faltava uma coisa, e foi feita: **a IA nunca recebia a lista ranqueada dos picos**. Os comentários
+recebiam esse tratamento; o heatmap, não. Novo `signals.heat_peaks()` agrupa os pontos acima de
+0,6 que estão a menos de 20 s um do outro e manda os maiores no pedido. Neste vídeo, de 100 pontos
+de 7,6 s, sobram 3 picos:
+
+```
+707-730s (reassistido 1.00)
+0-8s     (reassistido 0.77)
+357-372s (reassistido 0.75)
+```
+
+Sem essa lista, a IA tinha acertado um corte contendo o pico de 1,00 e escolhido outro com
+heat 0,15, fora de qualquer pico.
+
+O Gemini sugeriu ainda dar **40% do peso** ao heatmap no `blend_score`, por ser o único sinal feito
+de gente de verdade reagindo. **Não apliquei**: mudar o peso mexe em todos os vídeos e precisa ser
+medido antes, não trocado por argumento.
+
+### O quadro que faltava: detecção falsa de "webcam em tela cheia" (2026-11-28)
+
+**O que estava acontecendo.** Entre 23,2 e 24,8 s o `_full_ranges` marcou "webcam em tela cheia" e
+o render recortou uma faixa 9:16 ampliada 1,78x, cortando o nome "MarcioBandit" ao meio. Olhando o
+que o detector de rosto viu nesses segundos:
+
+```
+23,00  rostos pequenos (0,035-0,046), um deles a webcam em cx 0,74
+23,17  UM rosto grande: cx 0,40, tamanho 0,161        corte de cena
+23,50  nenhum rosto                                    corte de cena
+24,00  nenhum rosto                                    corte de cena
+24,33  UM rosto grande: cx 0,50, tamanho 0,232         corte de cena
+24,83  volta ao rosto pequeno em cx 0,10
+```
+
+A webcam daquele vídeo fica em cx 0,74. Os rostos "grandes" apareceram em 0,40 e 0,50, com 0,7 s
+sem rosto nenhum no meio e **4 cortes de cena em 1,66 s**. Não era a webcam: era a cena trocando.
+A memória de 1 s do `_full_ranges`, que existe para não piscar, soldou tudo num trecho só.
+
+**Trava nova (`_full_estavel`)**: o rosto grande precisa aparecer de verdade em pelo menos 60% das
+amostras do trecho, sem contar a memória que preenche buraco.
+
+Medido nos dois candidatos deste clipe:
+
+| trecho | rosto grande visto | cortes/s | resultado |
+|---|---|---|---|
+| 23,2–24,8 s | **44%** | 1,8 | rejeitado |
+| 32,3–33,7 s | **89%** | 1,4 | mantido |
+
+**Uma tentativa que falhou, e vale registrar:** comecei exigindo também no máximo 1 corte de cena
+por segundo. Isso rejeitou o trecho legítimo junto (1,4 cortes/s). A densidade de cortes **não
+separa** os dois casos — em gameplay o detector de cena dispara o tempo todo. Quem separa é a
+fração de amostras com rosto. O limite de cortes ficou em 2,5/s, só como teto largo.
+
+**Resultado:** o nome "MarcioBandit" agora aparece inteiro e legível.
+
+**O que sobra, e não é bug:** no mesmo quadro, um texto na borda esquerda ("…itas por você")
+continua cortado. Isso é o recorte normal do layout gamer, que usa 868 px de 1920 na faixa do jogo
+— 45% da largura. Não é detecção errada, é o preço de encaixar 16:9 em 9:16.
+
+**Pista que não deu em nada:** tentei detectar "letra grande na tela" medindo borda num quadro
+reduzido 4x, esperando que letra grande sobrevivesse e HUD fino sumisse. Medido: nome gigante
+0,0632, ação pura entre 0,0565 e 0,1049 — **sem separação**. Densidade de borda, fina ou grossa,
+não distingue um nome gigante sobre o jogo de gameplay normal. Abandonado.
+
+### Os apelidos da legenda: o diagnóstico mudou (2026-11-28)
+
+Antes de escrever dicionário nenhum, fui ler os nomes. Extraí um quadro do lobby em 1080p
+(`ffmpeg -ss 24 -i … -frames:v 1 -vf crop=620:620:560:120`) e li a lista a olho:
+
+**Hayashii (HAYA, host), uJeFFF (IDPP), Bodaotv (PSBR), BruninhoS07 (BS07), StolenBR (INST),
+Adoolfz (IDPP), MarcioBandit (CLNR), VanDiesel85** — mais VictorLudgero, o dono do canal.
+
+**Nenhum deles é "colôno".** Isso derruba a hipótese de que as palavras erradas eram apelidos.
+"Colono" é palavra portuguesa de verdade, usada como xingamento entre jogadores brasileiros, e
+combina com o contexto ("Colono!", "É muito ruim", "Adeus, Colono"). O erro do Whisper foi só o
+acento circunflexo inventado: escreveu "colôno" onde é "colono".
+
+O que isso significa: o problema que sobra não é vocabulário de nome próprio, é **qualidade de
+transcrição em fala rápida e sobreposta**. Um dicionário de apelidos não consertaria "colôno",
+"fazou" nem "engrimar".
+
+**As fontes grátis de nome, medidas:** descrição (168 caracteres, só os links do próprio canal),
+comentários guardados e título rendem apenas **Ludgero** e **Victor**. A sugestão do Gemini de
+tirar os participantes da descrição não se sustenta neste vídeo.
+
+**Teste do modelo maior, não concluído.** Tentei comparar o Whisper `small` (o padrão, em
+`config.WHISPER_MODEL`) com o `medium`, para ver se o acento e as palavras truncadas somem. O
+download de ~1,5 GB não terminou: chegou a 575 MB e, a cada nova tentativa, o `huggingface_hub`
+começa um arquivo parcial novo em vez de continuar o anterior. Ficaram parciais em
+`~/.cache/huggingface/hub/models--Systran--faster-whisper-medium` ocupando cerca de 575 MB.
+
+**Caminhos que restam, nenhum aplicado:**
+1. Terminar o download do `medium` e medir (`DARKCLIP_WHISPER_MODEL=medium`). Decide se o problema
+   é o tamanho do modelo.
+2. OCR do lobby com `rapidocr-onnxruntime` para ter os nomes de verdade. Serve para o título e a
+   descrição do corte saírem com o nome certo, mesmo que não conserte "colôno".
+
+---
+
+## 2026-11-29 — Área de aprendizado com os vídeos do dono
+
+### O que faltava
+
+O `darkclip/estudo.py` já media um vídeo de referência (cortes por minuto, duração da cena,
+silêncio, palavras por minuto, o que acontece nos 3 primeiros segundos) e escrevia um
+`RELATORIO.md`. **Mas aquilo parava ali:** um humano lia. Nada daquilo voltava para o pedido que a
+IA recebe na hora de escolher o corte.
+
+### O que foi feito: `darkclip/aprender.py`
+
+Pasta nova `data/referencias/`. O dono joga vídeos lá (ou escreve links em `links.txt`, um por
+linha) e roda `python -m darkclip.aprender`. Ele estuda o que ainda não foi estudado, junta todos
+os estudos pela **mediana** e grava `padrao.json` e `PADRAO.md`. O novo `ai._ref_block()` põe esse
+ritmo dentro do pedido da IA.
+
+Mediana e não média de propósito: um vídeo de 44 cortes por minuto no meio de outros calmos
+puxaria a média e estragaria o padrão.
+
+### O padrão medido nos 4 estudos que já existiam
+
+| | mediana | faixa |
+|---|---|---|
+| cortes por minuto | **33,9** | 13,0 a 44,0 |
+| duração média da cena | 1,77 s | 1,52 a 5,05 |
+| primeiro corte em | 1,42 s | 1,00 a 10,88 |
+| cortes nos 3 primeiros segundos | 2 | 0 a 2 |
+| silêncio | 2,1% | 0,7 a 4,5 |
+| palavras por minuto | 148 | 83 a 248 |
+
+### O achado que isso revelou
+
+**Os vídeos que o dono escolheu como referência têm 33,9 cortes por minuto. Os cortes que o
+DarkClip produz têm cerca de 10.** São três vezes mais lentos que o gosto dele.
+
+E isso contradiz o conselho do Gemini: ele tinha dito que 4 a 8 cortes por minuto é a densidade
+saudável, e que 10 cortes em 45 s era "alto demais". Medido no material de referência do próprio
+canal, 10 por minuto é **pouco**. A opinião dele estava a uma ordem de grandeza do gosto real
+deste canal.
+
+Isso não quer dizer que é só aumentar o número de cortes: os vídeos de referência são Shorts já
+editados à mão, com corte de câmera e de cena, enquanto o jump cut do DarkClip só tira pausa de
+fala. São coisas diferentes. Mas o alvo de ritmo agora está medido, não chutado, e vai no pedido
+da IA.
+
+### Busca por skills
+
+Procurei skills que servissem ao projeto. A única relevante que existe na conta é **`copywriting`**
+(já ativa): escrita persuasiva, títulos, CTAs — serve para o título e a descrição do corte. Busca
+por "prompt engineering", "comportamento de IA" e "título viral" não devolveu nada.
+
+---
+
+## 29/11/2026 06:50 · gemini-3.8-flash
+
+**Pergunta:** Quero uma análise PARTE POR PARTE do DarkClip. Abaixo está o sistema inteiro, com o tamanho real de cada módulo e o que ele faz. Depois dos módulos, listo o que já foi medido e consertado nos últimos dias, para você NÃO repetir conselho.
+
+Para cada módulo que você julgar relevante, responda em três linhas: (1) qual é o elo mais fraco dele, (2) o que mudar, com número quando couber, (3) quanto isso vale — alto, médio ou baixo — contra o esforço. Não precisa comentar todos: ordene do que mais importa para o que menos importa, e seja franco quando um módulo estiver bom e não precisar de nada.
+
+OS MÓDULOS (linhas de código reais)
+
+pipeline.py (788) — orquestra os jobs: clip, story, legendar, silencios, rerender. Decide se baixa só a legenda+heatmap, só os trechos escolhidos, ou o vídeo inteiro. Mede energia do áudio, chama a transcrição, a seleção, o render.
+render.py (671) — ffmpeg. Formatos 9:16/4:5/1:1, jump cut, zoom, legenda ASS, gancho, barra de progresso, modelos visuais, efeitos sonoros.
+ai.py (659) — seleção dos trechos em cascata: Claude -> Ollama -> Gemini lendo a transcrição -> momentos do Gemini -> regras automáticas. Monta o prompt com todos os sinais. Refina as fronteiras do corte.
+reframe.py (433) — rosto com YuNet a 6 fps, câmera virtual com zona morta, corte de cena por histograma, tela dividida, layout gamer (webcam em cima, jogo embaixo), webcam em tela cheia.
+central.py (402) — calendário do canal, números via yt-dlp, aprendizado com as views reais, agendador de posts.
+mcp_server.py (321) — servidor MCP para o Claude usar o DarkClip.
+comments.py (290) — comentários com timestamp, frases citadas, reações, chat de live -> curva de atenção.
+social.py (277) — postagem no Facebook, Instagram, YouTube.
+gemini.py (264) — Gemini assistindo o vídeo pela Interactions API.
+transcribe.py (248) — VTT -> palavras com tempo; faster-whisper de reserva; mede o atraso da legenda.
+signals.py (238) — heatmap do YouTube, energia do áudio em dB, energia na faixa 2-4 kHz (grito), picos do heatmap, transcrição anotada e numerada, nota final ponderada.
+templates.py (213) — modelos visuais (cartão, título fixo, @ do canal).
+vision.py (204) — Claude "assiste" o vídeo por quadros-chave.
+hooks.py (202) — 6 tipos de gancho, final em loop, prévia pelo pico de som, e a regra nova que suprime gancho genérico.
+download.py (187) — yt-dlp: modo inteligente, legenda, heatmap, download por trecho.
+aprender.py (171) — NOVO: estuda os vídeos de referência do dono e devolve o ritmo medido para o prompt.
+estudo.py (153) — mede como um vídeo de referência foi editado.
+visao.py (149) — NOVO: passe visual a 360p e 1 fps (movimento, bordas, centro da ação, tela de menu).
+doctor.py (128) — diagnóstico da instalação.
+jogos.py (110) — modo por jogo: arquivo de aprendizagem por jogo em markdown.
+cli.py (110) — linha de comando.
+feedback.py (108) — joinha do dono vira exemplo no prompt.
+
+O QUE JÁ FOI MEDIDO E CONSERTADO (não repita)
+
+- Legenda: tirado o \fscx da palavra ativa (as vizinhas pulavam 22 px); chars de 16 para 18; e o texto da tela agora vem do Whisper quando a legenda do YouTube é automática (ela tem tempo por palavra mas o texto é ruim).
+- Fronteiras do corte: refine_edges tira enrolação do começo, termina a frase e estende até o fim de um pico de som, com limiar de 5 dB sobre a mediana do próprio corte.
+- Jump cut: a proteção de áudio alto passou a usar a mediana do corte, não o percentil do vídeo. O descarte caiu de 40% para 20%.
+- Download por trecho entregava áudio truncado (67 s de vídeo, 4 s de áudio, em 4 de 7 trechos). Agora o áudio é reposto do arquivo completo, com o deslocamento medido por correlação de envelope (deu 0,1 s).
+- A IA devolve id de trecho da transcrição numerada, não segundo.
+- Passe visual 360p/1fps: detecta tela de menu e lista de nomes (borda >= 0,055) e manda mostrar o quadro inteiro em vez de recortar. Custo medido: 15,5 s de CPU para 54 quadros.
+- Enquadramento não atravessa mais corte de cena, e a "webcam em tela cheia" exige rosto grande em 60% das amostras (detecção falsa tinha 44%).
+- Modo por jogo: arquivo markdown por jogo entra no prompt quando o vídeo é reconhecido.
+- Heatmap: agora a lista ranqueada dos picos vai no prompt, não só o marcador por linha.
+
+O NÚMERO QUE MAIS ME INCOMODA
+
+Medi os 4 vídeos que o dono escolheu como referência: mediana de 33,9 cortes por minuto, cena média de 1,77 s, primeiro corte em 1,42 s. Os cortes que o DarkClip produz têm cerca de 10 cortes por minuto. Você tinha me dito que 4 a 8 por minuto é o saudável e que 10 em 45 s era demais — o gosto medido do canal é o triplo disso.
+
+Ressalva minha: os de referência são Shorts editados à mão, com corte de câmera e de cena; o jump cut do DarkClip só tira pausa de fala. São coisas diferentes.
+
+Perguntas finais, além da análise por módulo:
+1) Como fechar essa distância de ritmo sem ficar picotado? O DarkClip precisa de um tipo de corte que ele não tem hoje?
+2) Olhando a lista de módulos, qual é o maior buraco do sistema — algo que NÃO existe e deveria existir?
+3) Qual módulo está grande demais para o que faz e provavelmente esconde problema?
+
+
+**Gemini:**
+
+### Análise dos Módulos (ordenados por impacto no problema real)
+
+#### 1. `render.py` (671 linhas)
+- **Elo mais fraco:** Confunde ritmo com silêncio; só corta se houver pausa na fala, deixando trechos longos de fala contínua visualmente parados.
+- **O que mudar:** Criar *corte de câmera sintético* (punch-in de 15% a 20% no foco da ação ou alternância de layout) mantendo o áudio 100% contínuo a cada 1,8 s a 2,5 s em falas longas.
+- **Quanto vale:** **Alto** contra esforço Médio.
+
+#### 2. `reframe.py` (433 linhas)
+- **Elo mais fraco:** A decisão de layout (gamer, split, tela cheia) é estática demais durante o corte; ela não reage dinamicamente aos picos de fala.
+- **O que mudar:** Alternar o layout no meio do corte: forçar webcam em tela cheia por 1,5 s a 2,0 s exatamente nos picos de 2–4 kHz (grito/reação), voltando para o layout gamer logo em seguida.
+- **Quanto vale:** **Alto** contra esforço Médio.
+
+#### 3. `hooks.py` (202 linhas)
+- **Elo mais fraco:** O primeiro estímulo visual demora para mudar; na referência humana, o primeiro corte ocorre em 00:01.42, enquanto o gancho atual segura o plano inicial por muito tempo.
+- **O que mudar:** Fixar uma regra rígida: o primeiro corte visual da timeline DEVE acontecer entre 00:01.20 e 00:01.50 (ex: teaser visual de 1,3 s -> corte seco para o início da fala).
+- **Quanto vale:** **Alto** contra esforço Baixo.
+
+#### 4. `pipeline.py` (788 linhas)
+- **Elo mais fraco:** Concentra orquestração, fallback de download, correlação de envelope e regras de decisão; acumula efeitos colaterais difíceis de rastrear.
+- **O que mudar:** Isolar a medição de áudio e correlação em um utilitário separado e delegar os fluxos de render para comandos isolados, baixando o módulo para menos de 500 linhas.
+- **Quanto vale:** **Médio** contra esforço Médio.
+
+#### 5. `visao.py` (149 linhas)
+- **Elo mais fraco:** Amostragem fixa de 1 fps a 360p perde cutscenes rápidas, mortes e transições de tela que acontecem em frações de segundo.
+- **O que mudar:** Subir a amostragem dinamicamente para 3 fps exclusivamente nas janelas onde o `signals.py` acusar pico de áudio ou pico de heatmap.
+- **Quanto vale:** **Médio** contra esforço Baixo.
+
+#### 6. `ai.py` (659 linhas)
+- **Elo mais fraco:** Cascata excessiva (Claude -> Ollama -> Gemini -> regras) gera latência e critérios conflitantes sobre o que é um corte bom.
+- **O que mudar:** Fixar um modelo primário e no máximo um fallback de contingência com timeout de 12 s; enxugar prompts que tentam microrregular ritmo (deixar o ritmo para a matemática do código).
+- **Quanto vale:** **Médio** contra esforço Médio.
+
+---
+
+### Módulos que estão bons (não mexa agora)
+- **`transcribe.py`**, **`download.py`**, **`doctor.py`**, **`jogos.py`** e **`signals.py`**: Cumprem funções pontuais, tiveram os gargalos resolvidos recentemente e não são os causadores da falta de dinamismo.
+
+---
+
+### Respostas às Perguntas Finais
+
+#### 1) Como fechar a distância de ritmo (33,9 cortes/min vs ~10) sem ficar picotado?
+* **O que VI nos dados informados:** A referência tem cena média de 1,77 s e mediana de 33,9 cortes por minuto.
+* **Minha OPINIÃO técnica:** Tentar chegar a 33 cortes/min cortando áudio (jump cut tradicional) tornará o vídeo inaudível e gago. O que os canais de gameplay fazem não é corte de áudio: é **corte visual contínuo (L-cut / J-cut visual)**. O áudio do criador corre fluido por 10 segundos, mas o vídeo sofre 5 mudanças:
+  1. *00:00.00 a 00:01.40:* Webcam grande (rosto reagindo).
+  2. *00:01.40 a 00:03.10:* Corte seco para gameplay 9:16 (ação acontecendo).
+  3. *00:03.10 a 00:04.80:* Punch-in digital de 20% na mira/jogo.
+  4. *00:04.80 a 00:06.50:* Layout gamer (webcam em cima, jogo embaixo).
+* **O que o DarkClip precisa:** De um **Jump Cut Visual Independente do Áudio**. O áudio dita a história; o vídeo troca de plano a cada 1,5 s a 2,2 s usando os dados de transcrição (início de palavras-chave) para sincronizar o corte de câmera.
+
+#### 2) Qual é o maior buraco do sistema (o que NÃO existe e deveria existir)?
+* **Falta um módulo de Direção Visual de Ritmo (`pacing.py` ou `director.py`).**
+* Hoje o DarkClip decide *onde começa e termina o clipe* e depois manda renderizar. Não existe uma camada intermediária que receba um trecho de 45 segundos e planeje: *"Neste trecho vou inserir 22 eventos visuais: 8 trocas de enquadramento, 6 punch-ins, 4 cortes secos de layout e 4 zooms lentos"*. O sistema pula da *seleção bruta* direto para o *ffmpeg*, sem planejar a cadência quadro a quadro.
+
+#### 3) Qual módulo está grande demais e esconde problemas?
+* **`pipeline.py` (788 linhas).**
+* É o maior arquivo do repositório. Em sistemas locais com ffmpeg e IA, quando o orquestrador passa de 500 linhas, ele invariavelmente está assumindo tratamento de exceção de download, remux de áudio que falhou, cálculo de tempo e controle de estado. Se o pipeline quebrar silenciosamente em um dos modos (story, clip, legendar), o diagnóstico vira tentativa e erro. Ele precisa apenas orquestrar chamadas de módulos especializados.
+
+### Leitura de quem conduziu (2026-11-29)
+
+A resposta acima é a melhor que o Gemini deu até agora, porque bate com uma ressalva que eu já
+tinha feito sozinho e a transforma em diagnóstico de arquitetura.
+
+**O ponto central:** os 33,9 cortes por minuto dos vídeos de referência **não são corte de áudio**.
+São corte **visual** — o áudio do streamer corre contínuo enquanto a imagem troca de plano a cada
+1,5 a 2,2 s: webcam grande, corte seco para o jogo, punch-in de 20% na ação, layout gamer, e de
+volta. O DarkClip só sabe cortar quando a fala para. Por isso ele nunca vai chegar perto desse
+ritmo pelo caminho atual, e tentar chegar aumentando o jump cut deixaria o áudio picado.
+
+**O buraco que ele apontou, e que eu concordo que existe:** falta uma camada entre a escolha do
+trecho e o ffmpeg. Hoje o sistema decide onde o corte começa e termina e manda renderizar. Não
+existe nada que receba 45 segundos e planeje "aqui vão 22 eventos visuais: 8 trocas de
+enquadramento, 6 punch-ins, 4 cortes de layout". Ele chamou isso de `director.py` ou `pacing.py`.
+
+As peças para construir isso **já existem todas**: `visao.py` dá movimento e centro da ação por
+segundo, `signals.py` dá pico de áudio e grito na faixa de 2–4 kHz, `reframe.py` já sabe fazer
+quatro layouts, e `render.py` já aplica zoom e troca de layout por trecho. O que falta é quem
+decide a cadência.
+
+**O que eu NÃO faria agora**, apesar de ele sugerir: quebrar o `pipeline.py` em módulos menores.
+Ele tem razão que 788 linhas é muito para um orquestrador, mas refatorar isso agora move código
+que está funcionando e medido, sem mudar nada no vídeo que sai. Fica para quando não houver
+melhoria de resultado na fila.
+
+**Também não aplicaria às cegas** o "fixar um modelo primário com timeout de 12 s" no `ai.py`: a
+cascata existe para o sistema funcionar sem chave nenhuma, que é regra do projeto. Trocar isso
+tiraria o modo offline.
+
+### `direcao.py`: a camada de direção visual (2026-11-29)
+
+Construída a partir do diagnóstico acima. Fica entre escolher o trecho e chamar o ffmpeg, e
+planeja **o que a imagem mostra em cada pedaço**, sem tocar no áudio.
+
+Três planos, todos já suportados pelo render: `gamer` (webcam em cima, jogo embaixo), `jogo`
+(quadro inteiro com fundo desfocado) e `rosto` (webcam em tela cheia).
+
+Regras que ele respeita:
+- **nunca** troca de plano em cima de tela de menu ou lista de nomes — ali vai o quadro inteiro;
+- prefere trocar num limite real (fim de frase, corte de cena, começo de pico de som) a até 0,6 s
+  do alvo, em vez de num segundo redondo;
+- plano mínimo de 1,2 s, para não virar pisca-pisca;
+- o alvo de duração sai do **padrão medido nos vídeos do dono** (1,77 s), não de palpite.
+
+**A trava mais importante.** O plano `rosto` só é oferecido dentro das janelas em que o `reframe`
+já confirmou que a webcam ocupa a tela. Fora delas, "webcam em tela cheia" recorta uma faixa 9:16
+do jogo — foi exatamente o que cortou o nome "MarcioBandit" ao meio. Na primeira versão eu usei um
+booleano `tem_rosto` e o planejador encheu o corte de 6 planos de rosto, todos inseguros; trocado
+por uma lista de janelas, caiu para 1, que é o único lugar onde cabe.
+
+**Medido no mesmo clipe:**
+
+| | antes | com a direção |
+|---|---|---|
+| planos visuais | 1 (layout fixo) | **11** |
+| trocas por minuto | ~0 | **14,5** |
+| jump cuts de áudio | 5 | 5 |
+
+Os 14,5 ainda estão longe dos 33,9 da referência. O que falta é o **punch-in** (aproximação de
+15-20% dentro do mesmo plano), que o Gemini citou e que o render só aplica hoje nos layouts
+`track` e `blur` — no `gamer` não existe. Esse é o próximo passo para fechar a distância, e não
+depende da webcam.
+
+Desligável com `DARKCLIP_DIRECAO=0`.
+
+### Punch-in no layout gamer (2026-11-29)
+
+O que faltava para fechar o ritmo. O `render.py` já tinha zoom, mas só nos layouts `track` e
+`blur`, e aplicado ao **quadro inteiro** — no `gamer` isso cortaria a faixa da webcam, que é o que
+situa o espectador.
+
+**Feito:** a aproximação de 12% entra só na faixa do **jogo**, antes do `vstack`. A webcam de cima
+fica parada. A escala muda por quadro (`eval=frame`) e um `crop` devolve o tamanho da faixa.
+
+**Quando acontece:** plano sim, plano não, pulando o plano de rosto e os planos curtos demais. É a
+técnica do openshorts citada em `docs/Plataformas de clipes com IA.md` (escala alternada a cada
+corte para o pulo parecer troca de câmera).
+
+Primeira tentativa minha foi diferente e ficou ruim: uma janela de 1,4 s **dentro** de cada plano,
+com folga nas pontas. Como o alvo de plano é 1,77 s, quase nenhum plano tinha espaço e saíram só
+2 aproximações em 40 s. Trocado por plano alternado inteiro.
+
+**Prova de que o filtro faz o que diz** (mesmo instante do mesmo vídeo, com e sem):
+
+| comparação | diferença média |
+|---|---|
+| sem punch × com punch | 31,55 níveis de cinza |
+| recorte central de 12% do sem punch × com punch | **1,25** |
+
+Ou seja: o quadro ampliado é exatamente o centro do quadro normal, e o 1,25 é ruído de
+reamostragem.
+
+**Ritmo do clipe, medido a cada passo:**
+
+| | eventos visuais por minuto |
+|---|---|
+| antes de tudo (layout fixo) | ~0 |
+| com a direção de planos | 14,5 |
+| **com planos + punch-in** | **21,0** |
+
+Alvo medido nos vídeos de referência do dono: 33,9. Ainda falta, mas são 11 planos e 5
+aproximações num corte que antes não tinha evento visual nenhum.

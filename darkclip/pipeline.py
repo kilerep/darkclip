@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import time
 import uuid
@@ -216,15 +217,111 @@ def _clip_source(job: Job, clip: dict, src_info: dict, name: str) -> tuple[Path,
         src_info["video"] = str(full["video"].relative_to(job.dir))
         job.save()
         return full["video"], 0.0
+    f = _conserta_audio(job, f, a, b)
     clip["section"] = {"file": str(f.relative_to(job.dir)), "from": a, "to": b}
     return f, a
 
 
-def _loud(energy: list[float] | None, start: float, end: float, hop: float = 0.5) -> list[tuple[float, float]]:
-    """Trechos (relativos ao clipe) com áudio bem acima do normal do vídeo."""
+def _alinha_audio(trecho: Path, cheio: Path, a: float, da: float, busca: float = 6.0) -> float:
+    """Mede em que segundo do áudio completo o trecho realmente começa.
+
+    O yt-dlp corta em quadro-chave, então o arquivo pode não começar exatamente no tempo pedido.
+    Mesmo truncado, o pedacinho de áudio que sobrou serve de assinatura: aqui ele é comparado com
+    o áudio completo em volta de `a`, e devolve-se a correção (0,0 quando não dá para medir).
+    """
+    try:
+        import numpy as np
+    except ImportError:
+        return 0.0
+    sr, hop = 4000, 0.02
+    def env(src: Path, ini: float, dur: float):
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{ini:.3f}", "-t", f"{dur:.3f}",
+                              "-i", str(src), "-vn", "-ac", "1", "-ar", str(sr), "-f", "s16le", "-"],
+                             capture_output=True).stdout
+        x = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768
+        n = int(sr * hop)
+        if x.size < n * 4:
+            return None
+        q = np.abs(x[: x.size // n * n].reshape(-1, n)).mean(axis=1)
+        return (q - q.mean()) / (q.std() + 1e-9)
+    curto = min(da - 0.3, 3.0)
+    if curto < 1.0:
+        return 0.0
+    alvo = env(trecho, 0.1, curto)
+    ref = env(cheio, max(0.0, a - busca), curto + 2 * busca)
+    if alvo is None or ref is None or ref.size <= alvo.size:
+        return 0.0
+    c = np.correlate(ref, alvo, mode="valid")
+    desl = round(float(np.argmax(c)) * hop - min(a, busca), 2)
+    pico, media = float(c.max()), float(c.mean())
+    if pico < media + 3 * float(c.std() + 1e-9):   # casamento fraco: não arrisca mexer
+        return 0.0
+    return desl if abs(desl) <= busca else 0.0
+
+
+def _conserta_audio(job: "Job", trecho: Path, a: float, b: float) -> Path:
+    """O download por trecho às vezes entrega o áudio mais curto que o vídeo.
+
+    Medido no mesmo trecho de um vídeo real: 67,9 s de vídeo com 3,9 s de áudio usando
+    `--force-keyframes-at-cuts`, e 38,5 s de áudio sem a flag. Com o áudio faltando, o jump cut
+    corta quase tudo e o clipe sai com 1 segundo. Aqui o áudio é refeito a partir do `audio.m4a`
+    do vídeo inteiro, que o modo inteligente já baixou. Sem ele, só avisa e segue.
+    """
+    cheio = job.dir / "src" / "audio.m4a"
+    try:
+        dur = lambda s: float(subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", s, "-show_entries", "stream=duration",
+             "-of", "csv=p=0", str(trecho)], capture_output=True, text=True).stdout.strip() or 0)
+        dv, da = dur("v:0"), dur("a:0")
+        if dv <= 0 or da >= dv * 0.95:
+            return trecho
+        falta = f"o áudio do trecho veio com {da:.0f} s para {dv:.0f} s de vídeo"
+        if not cheio.exists():
+            job.step(f"⚠️ {falta} e não há áudio completo para repor; o corte pode sair curto")
+            return trecho
+        desl = _alinha_audio(trecho, cheio, a, da)
+        job.step(f"Refazendo o áudio do trecho ({falta})…")
+        novo = trecho.with_name(trecho.stem + "_ok.mp4")
+        r = subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(trecho),
+                            "-ss", f"{a + desl:.3f}", "-t", f"{dv:.3f}", "-i", str(cheio),
+                            "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac",
+                            "-b:a", "160k", "-shortest", str(novo)], capture_output=True, text=True)
+        if r.returncode == 0 and novo.exists() and dur("a:0") >= 0:
+            trecho.unlink(missing_ok=True)
+            return novo.rename(trecho)
+        job.step(f"⚠️ Não deu para refazer o áudio do trecho ({r.stderr[-120:]}); seguindo assim")
+    except Exception as e:
+        print(f"[pipeline] conserto do áudio do trecho falhou ({e}); seguindo assim")
+    return trecho
+
+
+def _une(a: list[tuple[float, float]], b: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """Junta duas listas de trechos, fundindo os que se encostam."""
+    out: list[list[float]] = []
+    for ini, fim in sorted(list(a) + list(b)):
+        if out and ini <= out[-1][1] + 0.05:
+            out[-1][1] = max(out[-1][1], fim)
+        else:
+            out.append([ini, fim])
+    return [(round(x, 2), round(y, 2)) for x, y in out]
+
+
+def _loud(energy: list[float] | None, start: float, end: float, hop: float = 0.5,
+          acima: float = 2.5) -> list[tuple[float, float]]:
+    """Trechos (relativos ao clipe) com áudio acima do normal DO PRÓPRIO CORTE.
+
+    Era o 75º percentil do vídeo inteiro + 3 dB. Num gameplay de 13 minutos esse limiar fica alto
+    demais e a ação local nunca alcança: medindo um corte real, 6 pedaços foram jogados fora pelo
+    jump cut e quase todos estavam ACIMA da mediana do corte — um deles estourado em 0,0 dB e
+    outro 6 dB acima. Não era silêncio, era o jogo fazendo barulho enquanto o streamer calava.
+    """
     if not energy:
         return []
-    thr = sorted(energy)[int(len(energy) * 0.75)] + 3     # 3 dB acima do 75º percentil do vídeo
+    a0, b0 = int(start / hop), max(int(start / hop) + 1, int(end / hop))
+    janela = energy[a0:b0]
+    if not janela:
+        return []
+    thr = sorted(janela)[len(janela) // 2] + acima      # mediana do corte + 2,5 dB
     out: list[tuple[float, float]] = []
     for i in range(int(start / hop), min(len(energy), int(end / hop) + 1)):
         if energy[i] >= thr:
@@ -269,7 +366,12 @@ def _caption_words(job: Job, clip: dict, segs: list[dict], video: Path, offset: 
     """Palavras da legenda do corte. Se a legenda veio escrita por frase, o Whisper escuta o trecho e a
     legenda passa a mostrar exatamente o que é dito, no tempo certo (guardado para refazer sem repetir)."""
     base = transcribe.slice_words(segs, clip["start"], clip["end"])
-    if not _manual_subs(segs) or not _has_whisper() or os.environ.get("DARKCLIP_CAPTION_WHISPER", "1") == "0":
+    # Legenda automática do YouTube tem tempo por palavra, mas o texto erra feio em fala rápida:
+    # num vídeo de GTA a legenda saiu "quem tá na quinta feira disse que está havendo aqui próximo
+    # com mais 77". O tempo dela serve para escolher o trecho; o TEXTO da tela vem do Whisper.
+    auto = bool((job.data.get("source") or {}).get("sub_auto"))
+    if (not _manual_subs(segs) and not auto) or not _has_whisper() \
+            or os.environ.get("DARKCLIP_CAPTION_WHISPER", "1") == "0":
         return base
     cache = job.dir / f"{name}_words.json"
     key = [round(clip["start"], 2), round(clip["end"], 2)]
@@ -314,6 +416,14 @@ def _render(job: Job, clip: dict, segs: list[dict], idx: int, tpl_name: str | No
         except Exception:
             energy = None
     loud = _loud(energy, clip["start"] - e_off, clip["end"] - e_off)
+    try:    # 🗣️ grito/risada na faixa de 2-4 kHz: protege do jump cut o que o volume total não pega
+        banda = getattr(job, "band", None)
+        if banda is None:
+            banda = signals.band_energy(video)
+            job.band = banda
+        loud = _une(loud, signals.shout_ranges(banda, clip["start"] - e_off, clip["end"] - e_off))
+    except Exception as e:
+        print(f"[pipeline] faixa da voz indisponível ({e}); seguindo só com o volume total.")
     # 🎣 gancho e final (as versões por rede reaproveitam a escolha do corte principal)
     from . import hooks
     ret = clip.get("retention") if tpl and clip.get("retention") else None
@@ -496,6 +606,7 @@ def run_clip(job: Job) -> None:
         "license": src.get("license"), "channel": src.get("channel"),
         "video": str(src["video"].relative_to(job.dir)) if src.get("video") else None,
         "has_heatmap": bool(src.get("heatmap")),
+        "sub_auto": bool(src.get("sub_auto")),
     }
     job.step(f"Fonte: {src['title']} ({(src.get('duration') or 0) / 60:.0f} min)", 45)
 

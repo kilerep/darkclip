@@ -6,6 +6,7 @@ legendas animadas com estilos e palavras-ênfase, gancho no topo e barra de prog
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -144,6 +145,26 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
 
 # ------------------------------------------------------------------ jump cuts
+MAX_REMOVIDO = 0.35   # fração do corte que o jump cut pode jogar fora antes de ficar picado
+
+
+def _jumpcut_moderado(sound: list[dict], dur: float, teto: float = MAX_REMOVIDO) -> list[tuple[float, float]]:
+    """Jump cut que não pica o clipe.
+
+    Com `max_gap` fixo em 0,5 s, um corte de 70 s virou 45 s com 10 cortes: 40% do material fora.
+    Aqui a pausa mínima vai afrouxando (0,5 → 0,8 → 1,2 → 2,0 s) até sobrar pelo menos
+    1 - `teto` do corte. Se nem a mais frouxa couber, fica com ela mesmo: menos cortes é melhor
+    que um vídeo picado.
+    """
+    escolha = None
+    for gap in (0.5, 0.8, 1.2, 2.0):
+        keep = keep_intervals(sound, dur, max_gap=gap)
+        escolha = keep
+        if sum(b - a for a, b in keep) >= dur * (1 - teto):
+            break
+    return escolha or [(0.0, dur)]
+
+
 def keep_intervals(words: list[dict], duration: float, max_gap: float = 0.5, pad: float = 0.12) -> list[tuple[float, float]]:
     """Trechos a manter, removendo silêncios > max_gap entre palavras (relativo ao clipe)."""
     if not words:
@@ -192,6 +213,17 @@ def audio_active(video: Path, start: float, dur: float, hop: float = 0.05, min_s
         return None
     q = lambda t: round(t * FPS) / FPS
     return [(q(max(0.0, a - margin)), q(min(dur, b + margin))) for a, b in out]
+
+
+def _merge_iv(ivs: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """Junta trechos que se encostam ou se sobrepõem."""
+    out: list[list[float]] = []
+    for a, b in sorted(ivs):
+        if out and a <= out[-1][1] + 0.05:
+            out[-1][1] = max(out[-1][1], b)
+        else:
+            out.append([a, b])
+    return [(round(a, 2), round(b, 2)) for a, b in out]
 
 
 def _intersect(a: list[tuple[float, float]], b: list[tuple[float, float]]) -> list[tuple[float, float]]:
@@ -265,8 +297,19 @@ def _layout_filter(plan, cmdfile: str | None) -> str:
         gx, gy, gw, gh = plan.extra["game"]
         th = plan.extra["top_h"]
         full = plan.extra.get("full") or []
-        gamer = (f"[c]crop={cw}:{ch}:{cx}:{cy},scale={W}:{th},setsar=1[top];"
-                 f"[g]crop={gw}:{gh}:{gx}:{gy},scale={W}:{H - th},setsar=1[bot];"
+        # 🎬 aproximação alternada, só na faixa do JOGO: amplia a cena sem mexer na webbcam de
+        # cima. Ampliar o quadro todo cortaria a faixa do rosto, que é o que o espectador usa
+        # para se situar. A escala muda por quadro (eval=frame) e o recorte devolve o tamanho.
+        pz = plan.extra.get("punch") or []
+        bh = H - th
+        if pz:
+            e = f"1+0.12*({_between(pz)})"
+            bot = (f"[g]crop={gw}:{gh}:{gx}:{gy},"
+                   f"scale=w='trunc({W}*({e})/2)*2':h='trunc({bh}*({e})/2)*2':eval=frame,"
+                   f"crop={W}:{bh}:(iw-ow)/2:(ih-oh)/2,setsar=1[bot];")
+        else:
+            bot = f"[g]crop={gw}:{gh}:{gx}:{gy},scale={W}:{bh},setsar=1[bot];"
+        gamer = (f"[c]crop={cw}:{ch}:{cx}:{cy},scale={W}:{th},setsar=1[top];" + bot +
                  # a linha de 6 px sumia nos trechos escuros e os dois planos colavam
                  f"[top][bot]vstack,drawbox=x=0:y={th - 5}:w={W}:h=10:color=black@0.95:t=fill")
         react = plan.extra.get("react") or []
@@ -291,9 +334,16 @@ def _layout_filter(plan, cmdfile: str | None) -> str:
             out_s += (f";[r]crop={rw}:{rh}:{rx}:{ry},scale={W}:{H},setsar=1[rc];"
                       f"{cur}[rc]overlay=0:0:enable='{on_r}'[gm3]")
             cur = "[gm3]"
-        if sem and nw:  # 🎮 sem rosto na webcam: o jogo ocupa a tela toda, sem faixa de cima vazia
+        if sem and nw:  # 🎮 sem rosto na webcam: o jogo toma a tela, sem faixa de cima vazia
+            # CABE inteiro, com fundo desfocado, em vez de recortar 9:16. Recortando, uma tela de
+            # lobby virava uma lista de nomes ampliada e cortada no meio — o jogo às vezes mostra
+            # menu, placar e killfeed, e isso não sobrevive a perder dois terços da largura.
             on_n = "+".join(f"between(t,{a:.2f},{b:.2f})" for a, b in sem)
-            out_s += (f";[n]crop={nw}:{sh}:{(sw - nw) // 2}:0,scale={W}:{H},setsar=1[jc];"
+            out_s += (f";[n]split=2[nb][nf];"
+                      f"[nb]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},"
+                      f"boxblur=24:6,eq=brightness=-0.18:saturation=0.7[nbg];"
+                      f"[nf]scale={W}:-2,setsar=1[nfg];"
+                      f"[nbg][nfg]overlay=(W-w)/2:(H-h)/2[jc];"
                       f"{cur}[jc]overlay=0:0:enable='{on_n}'[gm4]")
             cur = "[gm4]"
         return out_s + f";{cur}null[v]"
@@ -362,6 +412,41 @@ def render_clip(video: Path, start: float, end: float, words: list[dict], out: P
     except Exception as e:  # reenquadramento nunca derruba o clipe
         print(f"[render] reenquadramento falhou ({e}); usando corte central/desfoque")
         plan = reframe.plan(video, start, end, sw, sh, "center" if mode in ("track", "split", "center") else "blur")
+    if plan.layout == "gamer" and os.environ.get("DARKCLIP_VISAO", "1") != "0":
+        try:    # 👁️ tela de menu/placar não pode virar recorte 9:16: os nomes saem cortados
+            from . import visao
+            q = visao.medir(video, start, dur)
+            menus = visao.com_texto(q)   # menu parado E lista de nomes com a câmera andando
+            if menus:
+                plan.extra["noface"] = _merge_iv((plan.extra.get("noface") or []) + menus)
+                plan.extra.setdefault("noface_w", min(sw, int(sh * W / H)) // 2 * 2)
+                # a webcam em tela cheia também recorta uma faixa 9:16: com nome escrito na tela
+                # ela corta o nome no meio. Onde há texto, nada de recorte — nem esse.
+                plan.extra["full"] = [f for f in (plan.extra.get("full") or [])
+                                      if not any(f[0] < b and f[1] > a for a, b in menus)]
+            if q:
+                plan.extra["visao"] = visao.resumo(q, 0.0, dur)
+            if os.environ.get("DARKCLIP_DIRECAO", "1") != "0":
+                # 🎬 cadência visual: troca de plano a cada ~2 s sem mexer no áudio. Os vídeos de
+                # referência do dono têm 33,9 cortes por minuto, quase todos VISUAIS; o jump cut
+                # sozinho dava ~10. O rosto em tela cheia só é oferecido onde o reframe confirmou
+                # que a webcam ocupa a tela, senão recortaria o jogo e cortaria nome ao meio.
+                from . import direcao
+                # `loud` já vem com os picos de volume E os gritos de 2-4 kHz unidos no pipeline
+                dir_plan = direcao.planejar(
+                    dur, words=words, picos=loud, gritos=loud, texto=menus,
+                    janelas_rosto=[(a, b) for a, b, _ in (plan.extra.get("full") or [])])
+                novo = direcao.para_render(dir_plan)
+                plan.extra["punch"] = novo["punch"]
+                if novo["noface"]:
+                    plan.extra["noface"] = _merge_iv(novo["noface"])
+                    plan.extra.setdefault("noface_w", min(sw, int(sh * W / H)) // 2 * 2)
+                plan.extra["full"] = [f for f in (plan.extra.get("full") or [])
+                                      if any(abs(f[0] - a) < 0.5 for a, b in novo["full"])]
+                plan.extra["direcao"] = direcao.resumo(dir_plan)
+                print(f"[render] direção visual: {plan.extra['direcao']}")
+        except Exception as e:
+            print(f"[render] passe visual indisponível ({e}); seguindo sem ele.")
     cmdfile = None
     if plan.cmds:
         cmdfile = out.stem + ".cmd"
@@ -372,7 +457,7 @@ def render_clip(video: Path, start: float, end: float, words: list[dict], out: P
     # trechos de áudio alto sem fala (grito, explosão, risada, ação do jogo) também não são cortados
     sound += [{"start": a, "end": b, "word": "[som]"} for a, b in (loud or []) if b > a]
     sound.sort(key=lambda w: w["start"])
-    keep = keep_intervals(sound, dur) if jumpcut else [(0.0, dur)]
+    keep = _jumpcut_moderado(sound, dur) if jumpcut else [(0.0, dur)]
     if jumpcut:  # confere com o áudio de verdade (auto-editor): silêncio real é cortado mesmo se a legenda "diz" que há fala
         ak = audio_active(video, start, dur)
         if ak:

@@ -7,3 +7,4 @@ __pycache__/
 *.zip
 .claude/settings.local.json
 figurinhas/
+models/

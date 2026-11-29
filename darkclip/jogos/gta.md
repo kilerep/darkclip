@@ -82,6 +82,15 @@ Sobre a fala em vídeo de GTA:
 - Gritos e risadas marcam o desfecho melhor do que as palavras. Quando o áudio sobe, o corte
   precisa ir até o fim desse momento.
 
+Sobre tela com nome e texto (importante para o enquadramento):
+
+- O GTA online passa muito tempo em tela de **lobby, placar e lista de jogadores**, com os nomes
+  de quem está na partida. Isso também acontece em movimento, quando o jogador passa a câmera pela
+  lista dizendo "olha o meu time".
+- Nessas telas **não se pode ampliar nem recortar**: o nome sai cortado no meio e ninguém lê. Ali
+  o certo é mostrar o quadro inteiro, com fundo desfocado em volta.
+- Se um trecho é só lobby e menu, do começo ao fim, ele não vira corte: não acontece nada na tela.
+
 Sobre o gancho nos primeiros segundos:
 
 - "Prévia do melhor momento" funciona bem em perseguição e acidente, porque o desfecho é visual.

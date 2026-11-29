@@ -11,6 +11,7 @@ Fábrica de cortes (Shorts/Reels/TikTok/Kwai/Facebook) com IA, em português do 
 - Comentários: `python -m darkclip.comments <link>` (também existe a skill `/analisar-comentarios`).
 - Conversar com o Gemini (assiste vídeos inteiros, segunda opinião): `python -m darkclip.consultar "pergunta" [--video LINK] [--arquivo x]` + skill `/consultar-gemini` (registro em `docs/CONVERSAS_GEMINI.md`).
 - Estudo de edição de vídeos de referência: `python -m darkclip.estudo LINK` + skill `/estudar-edicao` (padrão vai para `docs/ESTUDO_EDICAO.md`).
+- **Aprender com os vídeos do dono**: jogue vídeos em `data/referencias/` (ou links em `data/referencias/links.txt`) e rode `python -m darkclip.aprender`. Ele estuda o que falta, junta tudo pela mediana em `data/referencias/PADRAO.md` e esse ritmo passa a entrar no pedido da IA (`ai._ref_block`).
 - Edição fina de um clipe pronto (zoom, tremor, câmera lenta, quadro congelado, texto, som): skill `/editar-video` (`.claude/skills/editar-video/scripts/editar.py`).
 - Não há suíte de testes formal. Para validar, rode a CLI num vídeo curto e confira os quadros com `ffmpeg -ss 3 -i clip_01.mp4 -frames:v 1 x.png`.
 
@@ -38,6 +39,8 @@ Fábrica de cortes (Shorts/Reels/TikTok/Kwai/Facebook) com IA, em português do 
 | `reacoes.py` | 😂 Momentos de reação (pico de som ≥ +5 dB sobre o próprio corte, risada na fala) → `render_clip(reactions=…)`: zoom no rosto (track/blur) ou webcam em tela cheia (gamer). Figurinhas existem no código mas ficam desligadas (`stickers=False`, o dono preferiu sem) |
 | `templates.py` | 🎨 Modelos visuais (cartão sobre fundo desfocado/cor/degradê/imagem, título fixo, @ do canal), prévias e modelo por rede; `render_clip(template=…)` monta o cartão antes da legenda |
 | `feedback.py` | 👍/👎 do dono em cada corte (`data/feedback.json`): vira exemplos no prompt e ajusta o recuo de contexto |
+| `aprender.py` | 🎓 Aprende com os vídeos de referência do dono (`data/referencias/`): roda o `estudo.py` no que é novo, resume pela mediana e devolve o ritmo medido para o prompt da IA |
+| `visao.py` | 👁️ Passe visual a 360p e 1 fps: movimento, densidade de bordas, centro da ação, e detecção de tela de menu/lista de nomes (que não pode ser recortada). Desligável com `DARKCLIP_VISAO=0` |
 | `mcp_server.py` | Servidor MCP (stdio, só stdlib): o Claude usa o DarkClip aberto pela API local (`registrar_claude_windows.bat`) |
 
 ## Regras do projeto

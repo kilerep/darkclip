@@ -12,6 +12,7 @@ import shutil
 from pathlib import Path
 
 from . import config
+from . import render
 from .pipeline import Job, run, safe_print
 
 
@@ -35,7 +36,8 @@ def main() -> None:
     c.add_argument("--max", dest="max_s", type=int, default=58)
     c.add_argument("--crop", choices=["auto", "track", "split", "gamer", "blur", "center"], default="auto",
                    help="auto: segue rosto / tela dividida p/ 2 pessoas / desfoque se não houver rosto")
-    c.add_argument("--style", choices=["amarelo", "verde", "caixa", "minimal"], default="amarelo")
+    # a lista vem do próprio render: o estilo 'frases' existia lá e no app, mas faltava aqui
+    c.add_argument("--style", choices=list(render.STYLES), default="amarelo")
     c.add_argument("--no-jumpcut", action="store_true", help="não remover silêncios")
     c.add_argument("--no-zoom", action="store_true", help="sem zoom de impacto")
     c.add_argument("--no-progress", action="store_true", help="sem barra de progresso")
@@ -56,7 +58,7 @@ def main() -> None:
     c.add_argument("--lang", default="pt")
     c.add_argument("--niche", default="")
     c.add_argument("--jogo", default="", metavar="ID",
-                   help="🎮 modo por jogo (darkclip/jogos/ID.md). Vazio = descobrir sozinho pelo "
+                   help="modo por jogo (darkclip/jogos/ID.md). Vazio = descobrir sozinho pelo "
                         "título e pela fala; 'nenhum' = não usar")
     c.add_argument("--no-grade", action="store_true")
     c.add_argument("--no-hook", action="store_true")
