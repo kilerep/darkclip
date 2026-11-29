@@ -127,6 +127,8 @@ def fetch_transcript_only(url: str, workdir: Path, lang: str = "pt") -> dict:
     vtts = sorted(workdir.glob("source*.vtt"), key=len_name)
     return {
         "video": None, "subs": vtts[0] if vtts else None, "url": url, "sub_lang": sub_lang,
+        # legenda automática: tem tempo por palavra, mas o TEXTO costuma errar em fala rápida
+        "sub_auto": bool(sub_lang) and sub_lang not in (meta.get("subtitles") or {}),
         "title": meta.get("title", ""), "channel": meta.get("channel") or meta.get("uploader", ""),
         "duration": float(meta.get("duration") or 0), "license": meta.get("license"),
         "heatmap": meta.get("heatmap") or None,

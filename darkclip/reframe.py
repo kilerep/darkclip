@@ -153,12 +153,20 @@ def _camera(points: list[tuple[float, float | None, bool]], dead: float, speed: 
             if abs(target - cam) > dead:
                 dt = max(t - last_t, 1e-3)
                 cam += (target - cam) * min(1.0, speed * dt)
-        out.append((t, cam))
+        out.append((t, cam, bool(cut)))
         last_t = t
     return out
 
 
-def _interp(track: list[tuple[float, float]], duration: float, fps: int = 30) -> list[tuple[float, float]]:
+def _interp(track: list[tuple], duration: float, fps: int = 30) -> list[tuple[float, float]]:
+    """Espalha a trajetória da câmera pelos quadros.
+
+    **A câmera nunca atravessa um corte de cena.** O `_camera` já pula o valor no corte, mas
+    interpolar depois espalhava esse pulo pelos ~5 quadros até a amostra seguinte: um travelling
+    curto por cima de uma troca de plano, que é justamente o que não se quer (regra do autoclip:
+    "crop paths never interpolate across a cut"). Quando a próxima amostra é um corte, o valor
+    fica parado e salta de uma vez.
+    """
     if not track:
         return []
     res, j = [], 0
@@ -167,8 +175,9 @@ def _interp(track: list[tuple[float, float]], duration: float, fps: int = 30) ->
         t = k / fps
         while j + 1 < len(track) and track[j + 1][0] <= t:
             j += 1
-        if j + 1 < len(track) and track[j + 1][0] > track[j][0]:
-            (t0, a), (t1, b) = track[j], track[j + 1]
+        prox = track[j + 1] if j + 1 < len(track) else None
+        if prox and prox[0] > track[j][0] and not (len(prox) > 2 and prox[2]):
+            (t0, a), (t1, b) = track[j][:2], prox[:2]
             a_ = a + (b - a) * min(1.0, max(0.0, (t - t0) / (t1 - t0)))
         else:
             a_ = track[j][1]
@@ -301,9 +310,31 @@ def _full_ranges(samples: list[dict], cam_size: float, dur: float,
         b = min(dur, b + step)
         cuts = [s["t"] for s in samples if s["cut"] and a - 0.4 <= s["t"] <= a]  # começa no corte de cena
         a = cuts[0] if cuts else a
-        if b - a >= min_len and xs:
+        if b - a >= min_len and xs and _full_estavel(samples, a, b, big_size):
             out.append((round(max(0.0, a), 2), round(b, 2), _median(xs)))
     return out
+
+
+def _full_estavel(samples: list[dict], a: float, b: float, big_size: float,
+                  min_visto: float = 0.6, max_cortes_s: float = 2.5) -> bool:
+    """O trecho é mesmo a webcam em tela cheia, ou é detecção falsa numa troca de cena?
+
+    Medido num caso real: entre 23,2 e 24,8 s o detector achou rosto grande em cx 0,40 e depois em
+    cx 0,50, com 0,7 s SEM rosto nenhum no meio e **4 cortes de cena em 1,6 s**. A webcam daquele
+    vídeo fica em cx 0,74. Não era webcam em tela cheia: era a cena trocando, e o recorte 9:16
+    resultante cortava um nome gigante ao meio.
+
+    O que separa os dois casos, medido: a FRAÇÃO de amostras em que o rosto grande aparece mesmo
+    (44% no falso, 89% no verdadeiro) — não vale a memória de 1 s que preenche buraco. A densidade
+    de cortes NÃO separa: 1,8/s no falso contra 1,4/s no verdadeiro, porque em gameplay o detector
+    de cena dispara direto. Ela ficou só como teto largo, para barrar o caso extremo.
+    """
+    jan = [s for s in samples if a <= s["t"] <= b]
+    if not jan:
+        return False
+    visto = sum(bool(s["faces"]) and s["faces"][0][2] >= big_size for s in jan) / len(jan)
+    cortes = sum(bool(s["cut"]) for s in jan) / max(b - a, 1e-3)
+    return visto >= min_visto and cortes <= max_cortes_s
 
 
 def _subtrai(trechos: list[tuple[float, float]], tirar: list[tuple[float, float]],

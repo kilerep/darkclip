@@ -15,6 +15,10 @@ CLIP_SCHEMA = {
             "items": {
                 "type": "object",
                 "properties": {
+                    "start_id": {"type": "integer",
+                                 "description": "número (#) do PRIMEIRO trecho da transcrição que entra no corte"},
+                    "end_id": {"type": "integer",
+                               "description": "número (#) do ÚLTIMO trecho da transcrição que entra no corte"},
                     "start": {"type": "number", "description": "segundo de início no vídeo original"},
                     "end": {"type": "number", "description": "segundo de fim no vídeo original"},
                     "score": {"type": "integer", "description": "potencial viral de 0 a 100"},
@@ -44,7 +48,8 @@ CLIP_SCHEMA = {
                     "teaser_end": {"type": "number", "description": "fim do momento mais forte (prévia), 0 se não houver"},
                     "loop_ok": {"type": "boolean", "description": "a última frase emenda naturalmente na primeira?"},
                 },
-                "required": ["start", "end", "score", "hook", "title", "description", "hashtags", "reason", "emphasis",
+                "required": ["start_id", "end_id", "start", "end", "score", "hook", "title", "description",
+                             "hashtags", "reason", "emphasis",
                              "grades", "payoff", "hook_type", "teaser_start", "teaser_end", "loop_ok"],
                 "additionalProperties": False,
             },
@@ -238,6 +243,23 @@ def refine_edges(segs: list[dict], start: float, end: float, energy: list[float]
     return start, end, mudou
 
 
+def _por_id(segs: list[dict], c: dict) -> tuple[float, float] | None:
+    """Converte start_id/end_id (números dos trechos) nos tempos MEDIDOS daqueles trechos.
+
+    Modelo de linguagem erra conta, mas copia bem um número que está vendo: por isso o pedido traz
+    a transcrição numerada e a resposta vem em id, não em segundo (técnica do autoclip e do
+    SupoClip). Devolve None quando os ids não vieram ou não fazem sentido, e aí vale o start/end
+    em segundos, como antes.
+    """
+    try:
+        i, j = int(c["start_id"]), int(c["end_id"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not segs or not (0 <= i <= j < len(segs)):
+        return None
+    return round(max(0.0, segs[i]["start"] - 0.15), 2), round(segs[j]["end"] + 0.25, 2)
+
+
 def _snap(segs: list[dict], start: float, end: float) -> tuple[float, float]:
     """Ajusta início/fim para bordas de frase (não corta palavra no meio)."""
     starts = [s["start"] for s in segs]
@@ -343,6 +365,15 @@ def _game_block(jogo: dict | None) -> str:
         return ""
 
 
+def _ref_block() -> str:
+    """🎓 Ritmo medido nos vídeos de referência que o dono pôs em data/referencias/."""
+    try:
+        from . import aprender
+        return aprender.bloco_prompt()
+    except Exception:
+        return ""
+
+
 def _channel_prefs() -> str:
     try:
         from .central import preferences_for_ai
@@ -354,10 +385,17 @@ def _channel_prefs() -> str:
 
 def _context_block(ctx: dict) -> str:
     """Resumo dos sinais externos para o prompt."""
+    from . import signals
     out = []
     chap = "\n".join(f"- {c['start']:.0f}s {c['title']}" for c in (ctx.get("chapters") or []) if c.get("start") is not None)
     if chap:
         out.append(f"CAPÍTULOS:\n{chap}")
+    picos = signals.heat_peaks(ctx.get("heatmap"))
+    if picos:
+        linhas = [f"- {p['start']:.0f}-{p['end']:.0f}s (reassistido {p['value']:.2f})" for p in picos]
+        out.append("MOMENTOS QUE O PÚBLICO MAIS REASSISTIU (🔥, da 'ondinha' do YouTube) — é o "
+                   "sinal mais direto que existe, o próprio público dizendo onde está a melhor "
+                   "parte. Comece pelos trechos que contêm estes momentos:\n" + "\n".join(linhas))
     com = ctx.get("comments") or {}
     if com.get("peaks"):
         lines = []
@@ -381,6 +419,10 @@ def _select_claude(segs, n, min_s, max_s, title, niche, ctx, request=""):
         f"Vídeo: {title}\nNicho do canal: {niche or 'curiosidades, mistérios, histórias'}\n"
         + (f"PEDIDO DO USUÁRIO (prioridade máxima): {request}\n" if request else "")
         + f"\nEscolha os {n} melhores trechos para Shorts. Regras:\n"
+        "- A TRANSCRIÇÃO VEM NUMERADA (#0, #1, #2…). Responda com start_id e end_id: o número do "
+        "primeiro e do último trecho que entram no corte. NÃO calcule os segundos — copie os "
+        "números que você está vendo. Os campos start/end em segundos também são pedidos, mas "
+        "quem manda são os ids;\n"
         f"- cada trecho entre {min_s} e {max_s} segundos, sem sobreposição;\n"
         "- deve fazer sentido sozinho: nada de 'como eu disse', pronomes sem referente ou ideia pela metade;\n"
         "- os 2 primeiros segundos precisam prender: comece na frase mais forte (pergunta, afirmação chocante, "
@@ -398,16 +440,20 @@ def _select_claude(segs, n, min_s, max_s, title, niche, ctx, request=""):
         "- grades: hook, flow, value, trend de 0 a 100; score = sua nota geral honesta (90+ só se excepcional);\n"
         "- use os tempos da transcrição; ordene do maior para o menor score.\n\n"
         + _hook_rules(ctx.get("hook_mode")) + _context_block(ctx) + _channel_prefs()
-        + _game_block(ctx.get("game"))
+        + _game_block(ctx.get("game")) + _ref_block()
         + f"\n\nTRANSCRIÇÃO (segundos):\n{signals.annotate_transcript(segs, ctx.get('heatmap'), ctx.get('energy'), ctx.get('comments'), ctx.get('visual'))}"
     )
     data = _ask_json(prompt, CLIP_SCHEMA)
     clips = []
     for c in data["clips"]:
-        s, e = _snap(segs, float(c["start"]), float(c["end"]))
+        s, e = _por_id(segs, c) or _snap(segs, float(c["start"]), float(c["end"]))
         e = _extend_to_payoff(segs, e, c.get("payoff", ""), s + max_s + 8)
         if e - s < min_s * 0.6:
-            e = s + min_s
+            # Curto demais: estende até o FIM DE UM TRECHO de fala, não somando min_s no relógio.
+            # Com `e = s + min_s` o corte terminava no meio de uma frase, num segundo inventado.
+            alvo = s + min_s
+            fim = next((x["end"] for x in segs if x["end"] >= alvo), None)
+            e = round(min(fim if fim else alvo, s + max_s) + 0.25, 2)
         c["start"], c["end"] = s, e
         clips.append(c)
     return _dedupe(clips)[:n]

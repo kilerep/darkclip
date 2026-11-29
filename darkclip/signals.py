@@ -45,6 +45,81 @@ def audio_energy(media: Path, hop: float = 0.5) -> list[float] | None:
     return (20 * np.log10(rms)).round(1).tolist()
 
 
+def band_energy(media: Path, lo: int = 2000, hi: int = 4000, hop: float = 0.5) -> list[float] | None:
+    """Energia (dB) só na faixa de `lo` a `hi` Hz, a cada `hop` segundos. None se faltar numpy.
+
+    A faixa de 2 a 4 kHz é onde o grito e a risada se destacam: motor, explosão e trilha pesam nos
+    graves, e a fala normal fica mais embaixo. Serve para separar "ninguém falou" de "alguém
+    gritou", que o volume total sozinho confunde (ideia do NeonClipping).
+    """
+    try:
+        import numpy as np
+    except ImportError:
+        return None
+    sr = 16000          # precisa de pelo menos 2*hi
+    p = subprocess.run(["ffmpeg", "-v", "error", "-i", str(media), "-vn", "-ac", "1", "-ar", str(sr),
+                        "-f", "s16le", "-"], capture_output=True)
+    if p.returncode != 0 or not p.stdout:
+        return None
+    x = np.frombuffer(p.stdout, dtype=np.int16).astype(np.float32) / 32768
+    n = int(sr * hop)
+    if x.size < n:
+        return None
+    frames = x[: x.size // n * n].reshape(-1, n) * np.hanning(n)
+    esp = np.abs(np.fft.rfft(frames, axis=1)) ** 2
+    freqs = np.fft.rfftfreq(n, 1 / sr)
+    faixa = (freqs >= lo) & (freqs <= hi)
+    pot = esp[:, faixa].sum(axis=1) / max(1, faixa.sum())
+    return (10 * np.log10(pot + 1e-12)).round(1).tolist()
+
+
+def shout_ranges(band: list[float] | None, start: float, end: float, hop: float = 0.5,
+                 acima: float = 6.0) -> list[tuple[float, float]]:
+    """Trechos (relativos ao corte) em que a faixa da voz salta acima da mediana DO CORTE."""
+    if not band:
+        return []
+    a0, b0 = int(start / hop), max(int(start / hop) + 1, int(end / hop))
+    win = band[a0:b0]
+    if len(win) < 4:
+        return []
+    thr = sorted(win)[len(win) // 2] + acima
+    out: list[list[float]] = []
+    for k, v in enumerate(win):
+        if v >= thr:
+            t0, t1 = k * hop, (k + 1) * hop
+            if out and t0 - out[-1][1] <= hop:
+                out[-1][1] = t1
+            else:
+                out.append([t0, t1])
+    return [(round(a, 2), round(b, 2)) for a, b in out]
+
+
+def heat_peaks(heatmap: list[dict] | None, n: int = 10, minimo: float = 0.6,
+               junta: float = 20.0) -> list[dict]:
+    """Os momentos mais reassistidos do vídeo (a "ondinha" do YouTube), do maior para o menor.
+
+    O heatmap já pesava na nota final e virava marcador 🔥 linha a linha, mas a IA nunca via a
+    LISTA dos picos — os comentários viam. Isto é o mesmo tratamento para o sinal mais direto que
+    existe: o público dizendo, com o próprio replay, onde está a melhor parte.
+    """
+    if not heatmap:
+        return []
+    altos = [h for h in heatmap if (h.get("value") or 0) >= minimo]
+    if not altos:
+        return []
+    altos.sort(key=lambda h: h["start_time"])
+    blocos: list[dict] = []
+    for h in altos:   # junta pontos vizinhos no mesmo pico
+        if blocos and h["start_time"] - blocos[-1]["end"] <= junta:
+            blocos[-1]["end"] = max(blocos[-1]["end"], h["end_time"])
+            blocos[-1]["value"] = max(blocos[-1]["value"], h["value"])
+        else:
+            blocos.append({"start": h["start_time"], "end": h["end_time"], "value": h["value"]})
+    blocos.sort(key=lambda b: -b["value"])
+    return [{"start": round(b["start"], 1), "end": round(b["end"], 1), "value": round(b["value"], 2)}
+            for b in blocos[:n]]
+
+
 def energy_score(energy: list[float] | None, start: float, end: float, hop: float = 0.5) -> float | None:
     """0-1: quão "animado" é o trecho. Mistura duas visões:
     - global: percentil do pico em relação ao vídeo todo;
@@ -123,7 +198,7 @@ def annotate_transcript(segs: list[dict], heatmap: list[dict] | None, energy: li
     """Transcrição com marcadores: 🔥 reassistido · 💬 citado nos comentários · 👁️ momento visual · ⚡ áudio · 😂."""
     from .comments import attention_at
     lines = []
-    for s in segs:
+    for i, s in enumerate(segs):
         tags = []
         h = heat_at(heatmap, s["start"], s["end"])
         if h is not None and h >= 0.55:
@@ -140,7 +215,9 @@ def annotate_transcript(segs: list[dict], heatmap: list[dict] | None, energy: li
         if LAUGH.search(s["text"]):
             tags.append("😂")
         tag = (" " + " ".join(tags)) if tags else ""
-        lines.append(f"[{s['start']:.1f}-{s['end']:.1f}{tag}] {s['text']}")
+        # #id na frente: a IA devolve o número do trecho em vez de calcular segundos. Modelo erra
+        # aritmética, mas copia bem um número que está vendo (técnica do autoclip e do SupoClip).
+        lines.append(f"#{i} [{s['start']:.1f}-{s['end']:.1f}{tag}] {s['text']}")
     return "\n".join(lines)[:limit_chars]
 
 
